@@ -647,211 +647,407 @@ local function setStatus(text)
 end
 
 
--- Anti-Lag v2: bounded, time-sliced, reversible visual cleanup.
+-- ============================================================================
+-- Anti-Lag v3 EXTREME (drop-in replacement)
+--
+-- WHERE IT GOES
+--   * Coming from the ORIGINAL file: replace everything from the comment
+--         -- Stable, reversible local anti-lag. ...
+--     through the two lines
+--         conns[#conns + 1] = Workspace.DescendantAdded:Connect(queueAntiLagObject)
+--         conns[#conns + 1] = Lighting.DescendantAdded:Connect(queueAntiLagObject)
+--   * Coming from my v2 block: replace the whole v2 block with this file.
+--
+-- LEVELS  (the Anti-Lag switch cycles ON -> EXTREME -> BLACKOUT -> OFF)
+--   1  ON        effects, lights, post-processing, decals, shadows, water, quality 5
+--   2  EXTREME   + textures, lowest mesh detail, sky/atmosphere/clouds, nametags,
+--                other players hidden, quality 1
+--                (optional extras are switched in the tuning table below)
+--   3  BLACKOUT  + 3D rendering switched off. Screen goes black, the UI stays.
+--
+-- Interface kept for the rest of the script:
+--   restoreAntiLagEffects, applyAntiLag(enabled, extreme[, blackout]),
+--   st.antiLag, st.antiLagExtreme, and the local `Lighting`.
+--
+-- Everything else lives inside one do-block in a single table (A) so it adds
+-- only two locals to the main chunk (Lua allows 200 per function).
+-- ============================================================================
+
 local Lighting = game:GetService("Lighting")
-local Terrain = Workspace:FindFirstChildOfClass("Terrain")
+local applyAntiLag
 
-local AL_BUDGET = 0.0015
-local AL_BUDGET_EXTREME = 0.003
-local AL_QUEUE_CAP = 20000
+do
+	local Terrain = Workspace:FindFirstChildOfClass("Terrain")
 
-local DISABLE_CLASSES = {
-    ParticleEmitter = true, Trail = true, Beam = true, Smoke = true,
-    Fire = true, Sparkles = true, Highlight = true,
-    PointLight = true, SpotLight = true, SurfaceLight = true,
-    BloomEffect = true, BlurEffect = true, ColorCorrectionEffect = true,
-    DepthOfFieldEffect = true, SunRaysEffect = true,
-}
+	local A = {
+		-- ------------------------------------------------------------- tuning
+		budget = {0.0015, 0.004, 0.008}, -- seconds of work per frame at level 1 / 2 / 3
+		queueCap = 30000,                -- max pending new instances (burst protection)
+		rememberParts = true,            -- false = faster and lighter, but part visuals are NOT restored on "off"
+		flattenMaterials = false,        -- Material -> Plastic, Reflectance -> 0 (can break material/colour based detection)
+		hideOtherPlayers = true,         -- other players' characters become invisible (level 2+)
+		hideGuis = false,                -- BillboardGui / SurfaceGui inside Workspace (level 2+)
+		stripTextures = true,            -- MeshPart.TextureID / SpecialMesh.TextureId (level 2+)
+		muteSounds = false,              -- Sound.Volume = 0 (level 2+)
+		lowerMeshDetail = true,          -- lowest mesh LOD (level 2+)
+		blackout3D = true,               -- allow level 3 (3D rendering off)
+		blackoutFpsCap = nil,            -- e.g. 30 to also cap FPS in blackout (needs setfpscap; slows Heartbeat logic)
+		restoreFpsCap = 60,              -- FPS cap restored when blackout ends
 
-local alOriginals = setmetatable({}, {__mode = "k"})
-local alPending, alHead, alTail = {}, 1, 0
-local alScanList, alScanIdx, alScanCount = nil, 1, 0
-local alScanAnnounced = true
-local alStepConn
-local alAddConns = {}
-local alGen = 0
-local alOriginalQuality
+		-- -------------------------------------------------------------- state
+		level = 0,
+		gen = 0,
+		originals = setmetatable({}, {__mode = "k"}), -- obj -> {prop = originalValue}
+		renderOrig = {},
+		pending = {}, head = 1, tail = 0,             -- O(1) queue for newly added instances
+		stack = {}, stackN = 0, scanning = false,     -- incremental scan (no single big GetDescendants hitch)
+		stepConn = nil,
+		addConns = {},
+		blackoutOn = false,
+		handlers = {},
+	}
 
-local function alSet(obj, prop, value)
-    local ok, current = pcall(function() return obj[prop] end)
-    if not ok or current == value then return end
-    local saved = alOriginals[obj]
-    if not saved then
-        saved = {}
-        alOriginals[obj] = saved
-    end
-    if saved[prop] == nil then saved[prop] = current end
-    pcall(function() obj[prop] = value end)
+	-- ------------------------------------------------------------ property io
+	function A.get(o, p) return o[p] end
+	function A.put(o, p, v) o[p] = v end
+
+	-- Remember the original once, then set. No closures are allocated per call.
+	function A.set(obj, prop, value)
+		local ok, current = pcall(A.get, obj, prop)
+		if not ok or current == value then return end
+		local saved = A.originals[obj]
+		if not saved then
+			saved = {}
+			A.originals[obj] = saved
+		end
+		if saved[prop] == nil then saved[prop] = current end
+		pcall(A.put, obj, prop, value)
+	end
+
+	function A.setFast(obj, prop, value)
+		pcall(A.put, obj, prop, value)
+	end
+
+	-- --------------------------------------------------------------- handlers
+	function A.reg(minLevel, fn, ...)
+		for _, cls in ipairs({...}) do
+			A.handlers[cls] = {min = minLevel, fn = fn}
+		end
+	end
+
+	function A.off(o) A.set(o, "Enabled", false) end
+
+	-- level 1
+	A.reg(1, A.off, "Trail", "Beam", "Smoke", "Fire", "Sparkles", "Highlight",
+		"PointLight", "SpotLight", "SurfaceLight",
+		"BloomEffect", "BlurEffect", "ColorCorrectionEffect", "DepthOfFieldEffect", "SunRaysEffect")
+	A.reg(1, function(o)
+		A.set(o, "Enabled", false)
+		pcall(o.Clear, o) -- also drop particles that are already in flight
+	end, "ParticleEmitter")
+	A.reg(1, function(o) A.set(o, "Transparency", 1) end, "Decal", "Texture")
+
+	-- level 2
+	A.reg(2, A.off, "Clouds")
+	if A.hideGuis then A.reg(2, A.off, "BillboardGui", "SurfaceGui") end
+	A.reg(2, function(o) A.set(o, "Visible", false) end, "Explosion")
+	A.reg(2, function(o)
+		A.set(o, "Density", 0)
+		A.set(o, "Haze", 0)
+		A.set(o, "Glare", 0)
+	end, "Atmosphere")
+	A.reg(2, function(o)
+		A.set(o, "StarCount", 0)
+		A.set(o, "CelestialBodiesShown", false)
+	end, "Sky")
+	A.reg(2, function(o)
+		A.set(o, "DisplayDistanceType", Enum.HumanoidDisplayDistanceType.None)
+		A.set(o, "HealthDisplayType", Enum.HumanoidHealthDisplayType.AlwaysOff)
+	end, "Humanoid")
+	if A.stripTextures then
+		A.reg(2, function(o) A.set(o, "TextureId", "") end, "SpecialMesh")
+	end
+	if A.muteSounds then
+		A.reg(2, function(o) A.set(o, "Volume", 0) end, "Sound")
+	end
+
+	-- Any BasePart (Part, MeshPart, UnionOperation, ...). Level 2+ only.
+	-- NOTE: the old code compared ClassName to "BasePart", which can never match.
+	function A.part(o)
+		local set = A.rememberParts and A.set or A.setFast
+		set(o, "CastShadow", false)
+		if A.flattenMaterials then
+			set(o, "Reflectance", 0)
+			set(o, "Material", Enum.Material.Plastic)
+		end
+		if o:IsA("MeshPart") then
+			set(o, "RenderFidelity", Enum.RenderFidelity.Performance)
+			if A.stripTextures and o:IsA("MeshPart") then set(o, "TextureID", "") end
+		end
+		if A.hideOtherPlayers then
+			local model = o:FindFirstAncestorOfClass("Model")
+			if model then
+				local plr = Players:GetPlayerFromCharacter(model)
+				if plr and plr ~= lp then set(o, "Transparency", 1) end
+			end
+		end
+	end
+
+	function A.relevant(obj)
+		local h = A.handlers[obj.ClassName]
+		if h then return A.level >= h.min end
+		return A.level >= 2 and obj ~= Terrain and obj:IsA("BasePart")
+	end
+
+	function A.apply(obj)
+		if not obj.Parent then return end
+		local h = A.handlers[obj.ClassName]
+		if h then
+			if A.level >= h.min then h.fn(obj) end
+		elseif A.level >= 2 and obj ~= Terrain and obj:IsA("BasePart") then
+			A.part(obj)
+		end
+	end
+
+	-- --------------------------------------------------------- queue and scan
+	function A.enqueue(obj)
+		if A.level == 0 or A.tail - A.head >= A.queueCap then return end
+		if not A.relevant(obj) then return end
+		A.tail += 1
+		A.pending[A.tail] = obj
+	end
+
+	function A.scanStart()
+		table.clear(A.stack)
+		A.stack[1] = {Lighting:GetChildren(), 1}
+		A.stack[2] = {Workspace:GetChildren(), 1}
+		A.stackN = 2
+		A.scanning = true
+	end
+
+	-- Depth-first walk, one instance per call, so the work can be time-sliced.
+	function A.scanNext()
+		while A.stackN > 0 do
+			local frame = A.stack[A.stackN]
+			local kids, i = frame[1], frame[2]
+			local obj = kids[i]
+			if obj == nil then
+				A.stack[A.stackN] = nil
+				A.stackN -= 1
+			else
+				frame[2] = i + 1
+				local ch = obj:GetChildren()
+				if #ch > 0 then
+					A.stackN += 1
+					A.stack[A.stackN] = {ch, 1}
+				end
+				return obj
+			end
+		end
+		return nil
+	end
+
+	A.status = {
+		"Anti-Lag: reducing visual effects",
+		"EXTREME: stripping effects, textures and shadows",
+		"BLACKOUT: 3D rendering off (press the switch to restore)",
+	}
+	A.done = {
+		"Anti-Lag: active",
+		"EXTREME: cleanup finished",
+		"BLACKOUT: 3D off, cleanup finished",
+	}
+
+	-- One Heartbeat connection with a hard per-frame time budget.
+	function A.step()
+		local level = A.level
+		if level == 0 then return end
+		local budget = A.budget[level]
+		local t0 = os.clock()
+		local n = 0
+		while true do
+			local obj
+			if A.head <= A.tail then
+				obj = A.pending[A.head]
+				A.pending[A.head] = nil
+				A.head += 1
+				if A.head > A.tail then A.head, A.tail = 1, 0 end
+			else
+				obj = A.scanNext()
+				if obj == nil then
+					if A.scanning then
+						A.scanning = false
+						setStatus(A.done[level])
+					end
+					break
+				end
+			end
+			A.apply(obj)
+			n += 1
+			if n % 16 == 0 and os.clock() - t0 > budget then break end
+		end
+	end
+
+	-- ---------------------------------------------------------------- globals
+	function A.setQuality(level)
+		pcall(function()
+			local r = settings().Rendering
+			if A.renderOrig.QualityLevel == nil then A.renderOrig.QualityLevel = r.QualityLevel end
+			local target = level >= 2 and Enum.QualityLevel.Level01 or Enum.QualityLevel.Level05
+			local cur = r.QualityLevel.Value
+			if cur == 0 or cur > target.Value then r.QualityLevel = target end -- 0 = Automatic; never raise quality
+		end)
+		if level >= 2 and A.lowerMeshDetail then
+			pcall(function()
+				local r = settings().Rendering
+				if A.renderOrig.MeshPartDetailLevel == nil then
+					A.renderOrig.MeshPartDetailLevel = r.MeshPartDetailLevel
+				end
+				r.MeshPartDetailLevel = Enum.MeshPartDetailLevel.Level04
+			end)
+		end
+	end
+
+	function A.applyGlobals(level)
+		A.set(Lighting, "GlobalShadows", false)
+		if Terrain then
+			A.set(Terrain, "WaterWaveSize", 0)
+			A.set(Terrain, "WaterWaveSpeed", 0)
+			A.set(Terrain, "WaterReflectance", 0)
+			A.set(Terrain, "Decoration", false)
+		end
+		A.setQuality(level)
+		if level >= 2 then
+			A.set(Lighting, "ShadowSoftness", 0)
+			A.set(Lighting, "EnvironmentDiffuseScale", 0)
+			A.set(Lighting, "EnvironmentSpecularScale", 0)
+		end
+		if level >= 3 and not A.blackoutOn then
+			A.blackoutOn = true
+			pcall(function() RunService:Set3dRenderingEnabled(false) end)
+			if A.blackoutFpsCap and setfpscap then pcall(setfpscap, A.blackoutFpsCap) end
+		end
+	end
+
+	-- --------------------------------------------------------------------- ui
+	A.labelObj = antiLagRow:FindFirstChildOfClass("TextLabel")
+	A.labels = {
+		[0] = A.labelObj and A.labelObj.Text or "Anti-Lag (reduce visuals)",
+		"Anti-Lag: ON", "Anti-Lag: EXTREME", "Anti-Lag: BLACKOUT",
+	}
+	A.colors = {[2] = Color3.fromRGB(235, 170, 80), [3] = Color3.fromRGB(230, 85, 85)}
+
+	function A.refreshUi()
+		if A.labelObj then A.labelObj.Text = A.labels[A.level] end
+		antiLagVisual(A.level > 0)
+		local color = A.colors[A.level]
+		if color then
+			TweenService:Create(antiLagSwitch, TweenInfo.new(0.2), {BackgroundColor3 = color}):Play()
+		end
+	end
+
+	-- ---------------------------------------------------------------- restore
+	restoreAntiLagEffects = function()
+		A.gen += 1
+		local gen = A.gen
+		A.level = 0
+		st.antiLag = false
+		st.antiLagExtreme = false
+
+		if A.stepConn then
+			A.stepConn:Disconnect()
+			A.stepConn = nil
+		end
+		for _, c in ipairs(A.addConns) do pcall(function() c:Disconnect() end) end
+		table.clear(A.addConns)
+		table.clear(A.pending)
+		A.head, A.tail = 1, 0
+		table.clear(A.stack)
+		A.stackN = 0
+		A.scanning = false
+
+		-- 3D rendering comes back immediately (never leave the player on a black screen).
+		if A.blackoutOn then
+			A.blackoutOn = false
+			pcall(function() RunService:Set3dRenderingEnabled(true) end)
+			if A.blackoutFpsCap and setfpscap then pcall(setfpscap, A.restoreFpsCap) end
+		end
+
+		pcall(function()
+			local r = settings().Rendering
+			for prop, value in pairs(A.renderOrig) do pcall(A.put, r, prop, value) end
+		end)
+		table.clear(A.renderOrig)
+
+		pcall(A.refreshUi)
+
+		-- Time-sliced restore so switching off does not hitch. If the user switches back on
+		-- mid-restore, A.gen changes and this thread stops; the rest keeps its saved originals.
+		local list = {}
+		for obj in pairs(A.originals) do list[#list + 1] = obj end
+		task.spawn(function()
+			local t0 = os.clock()
+			for i = 1, #list do
+				if A.gen ~= gen then return end
+				local obj = list[i]
+				local props = A.originals[obj]
+				if props then
+					if obj.Parent then
+						for prop, value in pairs(props) do pcall(A.put, obj, prop, value) end
+					end
+					A.originals[obj] = nil
+				end
+				if i % 64 == 0 and os.clock() - t0 > 0.003 then
+					task.wait()
+					t0 = os.clock()
+				end
+			end
+		end)
+	end
+
+	-- ------------------------------------------------------------------ enable
+	function A.setLevel(level)
+		if A.level > 0 and level <= A.level then return end -- never silently downgrade
+		A.gen += 1 -- cancels a restore that may still be running
+		A.level = level
+		st.antiLag = true
+		st.antiLagExtreme = level >= 2
+		A.refreshUi()
+		setStatus(A.status[level])
+		A.applyGlobals(level)
+		if not A.stepConn then
+			A.stepConn = RunService.Heartbeat:Connect(A.step)
+			A.addConns[1] = Workspace.DescendantAdded:Connect(A.enqueue)
+			A.addConns[2] = Lighting.DescendantAdded:Connect(A.enqueue)
+		end
+		A.scanStart()
+	end
+
+	applyAntiLag = function(enabled, extreme, blackout)
+		if not enabled then
+			restoreAntiLagEffects()
+			setStatus("Anti-Lag off (visual settings restored)")
+			return
+		end
+		local level = 1
+		if blackout and A.blackout3D then
+			level = 3
+		elseif extreme or blackout then
+			level = 2
+		end
+		A.setLevel(level)
+	end
+
+	-- Click cycles: OFF -> ON -> EXTREME -> BLACKOUT -> OFF
+	antiLagSwitch.MouseButton1Click:Connect(function()
+		local maxLevel = A.blackout3D and 3 or 2
+		if A.level >= maxLevel then
+			applyAntiLag(false)
+		else
+			A.setLevel(A.level + 1)
+		end
+	end)
 end
-
-local function alRelevant(obj, extreme)
-    if DISABLE_CLASSES[obj.ClassName] then return true end
-    if obj:IsA("Decal") then return true end
-    return extreme and obj:IsA("BasePart") and obj ~= Terrain
-end
-
-local function alApply(obj, extreme)
-    if not obj.Parent then return end
-    local cls = obj.ClassName
-    if DISABLE_CLASSES[cls] then
-        alSet(obj, "Enabled", false)
-        if cls == "ParticleEmitter" then pcall(obj.Clear, obj) end
-    elseif obj:IsA("Decal") then
-        alSet(obj, "Transparency", 1)
-    elseif extreme and obj:IsA("BasePart") and obj ~= Terrain then
-        alSet(obj, "CastShadow", false)
-        alSet(obj, "Reflectance", 0)
-        alSet(obj, "Material", Enum.Material.Plastic)
-    end
-end
-
-local function alApplyGlobals(extreme)
-    alSet(Lighting, "GlobalShadows", false)
-    if Terrain then
-        alSet(Terrain, "WaterWaveSize", 0)
-        alSet(Terrain, "WaterWaveSpeed", 0)
-        alSet(Terrain, "WaterReflectance", 0)
-        alSet(Terrain, "Decoration", false)
-    end
-    pcall(function()
-        local rendering = settings().Rendering
-        if alOriginalQuality == nil then alOriginalQuality = rendering.QualityLevel end
-        local target = extreme and Enum.QualityLevel.Level01 or Enum.QualityLevel.Level05
-        local cur = rendering.QualityLevel.Value
-        if cur == 0 or cur > target.Value then
-            rendering.QualityLevel = target
-        end
-    end)
-end
-
-local function alEnqueue(obj)
-    if not st.antiLag or alTail - alHead >= AL_QUEUE_CAP then return end
-    if not alRelevant(obj, st.antiLagExtreme) then return end
-    alTail += 1
-    alPending[alTail] = obj
-end
-
-local function alStep()
-    if not st.antiLag then return end
-    local extreme = st.antiLagExtreme
-    local budget = extreme and AL_BUDGET_EXTREME or AL_BUDGET
-    local t0 = os.clock()
-    local n = 0
-    while true do
-        local obj
-        if alHead <= alTail then
-            obj = alPending[alHead]
-            alPending[alHead] = nil
-            alHead += 1
-            if alHead > alTail then alHead, alTail = 1, 0 end
-        elseif alScanList then
-            if alScanIdx > alScanCount then
-                alScanList = nil
-                if not alScanAnnounced then
-                    alScanAnnounced = true
-                    setStatus(extreme and "LAST DITCH: extreme cleanup applied" or "Anti-Lag: active")
-                end
-                break
-            end
-            obj = alScanList[alScanIdx]
-            alScanList[alScanIdx] = false
-            alScanIdx += 1
-        else
-            break
-        end
-        if obj then alApply(obj, extreme) end
-        n += 1
-        if n % 32 == 0 and os.clock() - t0 > budget then break end
-    end
-end
-
-restoreAntiLagEffects = function()
-    alGen += 1
-    local gen = alGen
-    st.antiLag = false
-    st.antiLagExtreme = false
-
-    if alStepConn then
-        alStepConn:Disconnect()
-        alStepConn = nil
-    end
-    for _, c in ipairs(alAddConns) do pcall(function() c:Disconnect() end) end
-    table.clear(alAddConns)
-
-    table.clear(alPending)
-    alHead, alTail = 1, 0
-    alScanList = nil
-
-    pcall(function()
-        if alOriginalQuality ~= nil then
-            settings().Rendering.QualityLevel = alOriginalQuality
-        end
-    end)
-    alOriginalQuality = nil
-
-    local list = {}
-    for obj in pairs(alOriginals) do list[#list + 1] = obj end
-    task.spawn(function()
-        local t0 = os.clock()
-        for i = 1, #list do
-            if alGen ~= gen then return end
-            local obj = list[i]
-            local props = alOriginals[obj]
-            if props then
-                if obj.Parent then
-                    for prop, value in pairs(props) do
-                        pcall(function() obj[prop] = value end)
-                    end
-                end
-                alOriginals[obj] = nil
-            end
-            if i % 64 == 0 and os.clock() - t0 > 0.003 then
-                task.wait()
-                t0 = os.clock()
-            end
-        end
-    end)
-end
-
-local function applyAntiLag(enabled, extreme)
-    if not enabled then
-        restoreAntiLagEffects()
-        antiLagVisual(false)
-        setStatus("Anti-Lag off (visual settings restored)")
-        return
-    end
-
-    alGen += 1
-    st.antiLag = true
-    st.antiLagExtreme = extreme == true
-    antiLagVisual(true)
-    setStatus(st.antiLagExtreme and "LAST DITCH: applying extreme cleanup" or "Anti-Lag: reducing visual effects")
-
-    alApplyGlobals(st.antiLagExtreme)
-
-    if not alStepConn then
-        alStepConn = RunService.Heartbeat:Connect(alStep)
-        alAddConns[1] = Workspace.DescendantAdded:Connect(alEnqueue)
-        alAddConns[2] = Lighting.DescendantAdded:Connect(alEnqueue)
-    end
-
-    local list, count = {}, 0
-    for _, rootObj in ipairs({Workspace, Lighting}) do
-        for _, d in ipairs(rootObj:GetDescendants()) do
-            count += 1
-            list[count] = d
-        end
-    end
-    alScanList, alScanIdx, alScanCount = list, 1, count
-    alScanAnnounced = false
-end
-
-antiLagSwitch.MouseButton1Click:Connect(function()
-    applyAntiLag(not st.antiLag, false)
-end)
-
-conns[#conns + 1] = Workspace.DescendantAdded:Connect(alEnqueue)
-conns[#conns + 1] = Lighting.DescendantAdded:Connect(alEnqueue)
 
 env.AstralFarmEnabled = false
 
