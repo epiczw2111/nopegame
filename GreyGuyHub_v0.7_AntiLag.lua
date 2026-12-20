@@ -40,7 +40,7 @@ end
 
 local cfg = {
     title = "Grey Guy Hub",
-    version = "1.1",
+    version = "1.2",
     astralMap = "bp",
     center = Vector3.new(0, 0, 0),
     radius = 360,
