@@ -748,7 +748,7 @@ conns[#conns + 1] = Lighting.DescendantAdded:Connect(function(obj)
     if st.antiLag then
         task.defer(function()
             if st.antiLag and obj.Parent then
-                removeVisualObject(obj)
+                removeVisualObject(obj, st.antiLagExtreme)
             end
         end)
     end
