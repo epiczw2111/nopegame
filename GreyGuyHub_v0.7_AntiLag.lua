@@ -645,40 +645,41 @@ end
 
 -- Visual effects are disabled locally, not deleted, so turning Anti-Lag off restores them.
 local Lighting = game:GetService("Lighting")
-local antiLagSaved = setmetatable({}, {__mode = "k"})
-local antiLagEffectClasses = {
+local antiLagDestroyClasses = {
     ParticleEmitter = true, Trail = true, Beam = true, Smoke = true,
     Fire = true, Sparkles = true, Highlight = true,
     PointLight = true, SpotLight = true, SurfaceLight = true,
     BloomEffect = true, BlurEffect = true, ColorCorrectionEffect = true,
     DepthOfFieldEffect = true, SunRaysEffect = true,
+    Atmosphere = true, Sky = true, Clouds = true,
+    Decal = true, Texture = true, SurfaceAppearance = true,
 }
 
-local function setEffectDisabled(obj, disabled)
-    if not obj or not antiLagEffectClasses[obj.ClassName] then
+local function removeVisualObject(obj)
+    if not obj or not obj.Parent then
         return
     end
-    local ok, enabled = pcall(function() return obj.Enabled end)
-    if not ok then return end
-    if disabled then
-        if antiLagSaved[obj] == nil then
-            antiLagSaved[obj] = enabled
-        end
-        pcall(function() obj.Enabled = false end)
-    elseif antiLagSaved[obj] ~= nil then
-        local previous = antiLagSaved[obj]
-        antiLagSaved[obj] = nil
-        pcall(function() obj.Enabled = previous end)
+    local shouldDestroy = antiLagDestroyClasses[obj.ClassName]
+    if not shouldDestroy then
+        local ok, isPostEffect = pcall(function() return obj:IsA("PostEffect") end)
+        local okLight, isLight = pcall(function() return obj:IsA("Light") end)
+        shouldDestroy = (ok and isPostEffect) or (okLight and isLight)
+    end
+    if shouldDestroy then
+        pcall(function() obj:Destroy() end)
+        return
+    end
+
+    -- Remove image maps from mesh objects without deleting the geometry.
+    if obj:IsA("MeshPart") then
+        pcall(function() obj.TextureID = "" end)
+    elseif obj:IsA("SpecialMesh") then
+        pcall(function() obj.TextureId = "" end)
     end
 end
 
 restoreAntiLagEffects = function()
-    for obj, previous in pairs(antiLagSaved) do
-        if obj and obj.Parent then
-            pcall(function() obj.Enabled = previous end)
-        end
-        antiLagSaved[obj] = nil
-    end
+    -- Removed instances and cleared texture IDs cannot be restored by this toggle.
     st.antiLag = false
 end
 
@@ -686,8 +687,7 @@ local function applyAntiLag(enabled)
     st.antiLag = enabled
     if enabled then
         task.spawn(function()
-            local roots = {Workspace, Lighting}
-            for _, rootObj in ipairs(roots) do
+            for _, rootObj in ipairs({Workspace, Lighting}) do
                 local descendants = rootObj:GetDescendants()
                 for i = 1, #descendants, 200 do
                     if not st.antiLag then
@@ -695,7 +695,7 @@ local function applyAntiLag(enabled)
                     end
                     local last = math.min(i + 199, #descendants)
                     for j = i, last do
-                        setEffectDisabled(descendants[j], true)
+                        removeVisualObject(descendants[j])
                     end
                     if last < #descendants then
                         task.wait()
@@ -703,10 +703,10 @@ local function applyAntiLag(enabled)
                 end
             end
         end)
-        setStatus("Anti-Lag enabled")
+        setStatus("Anti-Lag enabled: removing effects and textures")
     else
         restoreAntiLagEffects()
-        setStatus("Anti-Lag disabled")
+        setStatus("Anti-Lag disabled (removed visuals will not return)")
     end
     antiLagVisual(enabled)
 end
@@ -719,7 +719,7 @@ conns[#conns + 1] = Workspace.DescendantAdded:Connect(function(obj)
     if st.antiLag then
         task.defer(function()
             if st.antiLag and obj.Parent then
-                setEffectDisabled(obj, true)
+                removeVisualObject(obj)
             end
         end)
     end
@@ -728,7 +728,7 @@ conns[#conns + 1] = Lighting.DescendantAdded:Connect(function(obj)
     if st.antiLag then
         task.defer(function()
             if st.antiLag and obj.Parent then
-                setEffectDisabled(obj, true)
+                removeVisualObject(obj)
             end
         end)
     end
