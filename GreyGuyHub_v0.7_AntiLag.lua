@@ -658,12 +658,12 @@ end
 --         conns[#conns + 1] = Lighting.DescendantAdded:Connect(queueAntiLagObject)
 --   * Coming from my v2 block: replace the whole v2 block with this file.
 --
--- LEVELS  (the Anti-Lag switch cycles ON -> EXTREME -> BLACKOUT -> OFF)
---   1  ON        effects, lights, post-processing, decals, shadows, water, quality 5
---   2  EXTREME   + textures, lowest mesh detail, sky/atmosphere/clouds, nametags,
---                other players hidden, quality 1
---                (optional extras are switched in the tuning table below)
---   3  BLACKOUT  + 3D rendering switched off. Screen goes black, the UI stays.
+-- MODES (switch cycles BELOW LOW -> LOW -> MEDIUM -> EXTREME -> X-TREME -> OFF)
+--   1  BELOW LOW  basic effects and particle reduction
+--   2  LOW        + sky, atmosphere, clouds and nametag reduction
+--   3  MEDIUM     + world-part shadows and lighting quality reduction
+--   4  EXTREME    + textures, mesh detail and other-player visibility reduction
+--   5  X-TREME    + 3D rendering disabled (hub UI remains visible)
 --
 -- Interface kept for the rest of the script:
 --   restoreAntiLagEffects, applyAntiLag(enabled, extreme[, blackout]),
@@ -681,16 +681,16 @@ do
 
 	local A = {
 		-- ------------------------------------------------------------- tuning
-		budget = {0.0015, 0.004, 0.008}, -- seconds of work per frame at level 1 / 2 / 3
+		budget = {0.0015, 0.002, 0.003, 0.005, 0.008}, -- per-frame budgets for the five modes
 		queueCap = 30000,                -- max pending new instances (burst protection)
 		rememberParts = true,            -- false = faster and lighter, but part visuals are NOT restored on "off"
 		flattenMaterials = false,        -- Material -> Plastic, Reflectance -> 0 (can break material/colour based detection)
-		hideOtherPlayers = true,         -- other players' characters become invisible (level 2+)
-		hideGuis = false,                -- BillboardGui / SurfaceGui inside Workspace (level 2+)
-		stripTextures = true,            -- MeshPart.TextureID / SpecialMesh.TextureId (level 2+)
-		muteSounds = false,              -- Sound.Volume = 0 (level 2+)
-		lowerMeshDetail = true,          -- lowest mesh LOD (level 2+)
-		blackout3D = true,               -- allow level 3 (3D rendering off)
+		hideOtherPlayers = true,         -- other players' characters become invisible (level 4+)
+		hideGuis = false,                -- BillboardGui / SurfaceGui inside Workspace (level 4+)
+		stripTextures = true,            -- MeshPart.TextureID / SpecialMesh.TextureId (level 4+)
+		muteSounds = false,              -- Sound.Volume = 0 (level 4+)
+		lowerMeshDetail = true,          -- lowest mesh LOD (level 4+)
+		blackout3D = true,               -- allow level 5 (3D rendering off)
 		blackoutFpsCap = nil,            -- e.g. 30 to also cap FPS in blackout (needs setfpscap; slows Heartbeat logic)
 		restoreFpsCap = 60,              -- FPS cap restored when blackout ends
 
@@ -747,9 +747,9 @@ do
 	end, "ParticleEmitter")
 	A.reg(1, function(o) A.set(o, "Transparency", 1) end, "Decal", "Texture")
 
-	-- level 2
+	-- level 2: LOW
 	A.reg(2, A.off, "Clouds")
-	if A.hideGuis then A.reg(2, A.off, "BillboardGui", "SurfaceGui") end
+	if A.hideGuis then A.reg(4, A.off, "BillboardGui", "SurfaceGui") end
 	A.reg(2, function(o) A.set(o, "Visible", false) end, "Explosion")
 	A.reg(2, function(o)
 		A.set(o, "Density", 0)
@@ -760,18 +760,18 @@ do
 		A.set(o, "StarCount", 0)
 		A.set(o, "CelestialBodiesShown", false)
 	end, "Sky")
-	A.reg(2, function(o)
+	A.reg(4, function(o)
 		A.set(o, "DisplayDistanceType", Enum.HumanoidDisplayDistanceType.None)
 		A.set(o, "HealthDisplayType", Enum.HumanoidHealthDisplayType.AlwaysOff)
 	end, "Humanoid")
 	if A.stripTextures then
-		A.reg(2, function(o) A.set(o, "TextureId", "") end, "SpecialMesh")
+		A.reg(4, function(o) A.set(o, "TextureId", "") end, "SpecialMesh")
 	end
 	if A.muteSounds then
-		A.reg(2, function(o) A.set(o, "Volume", 0) end, "Sound")
+		A.reg(4, function(o) A.set(o, "Volume", 0) end, "Sound")
 	end
 
-	-- Any BasePart (Part, MeshPart, UnionOperation, ...). Level 2+ only.
+	-- Any BasePart (Part, MeshPart, UnionOperation, ...). Level 3+ only.
 	-- NOTE: the old code compared ClassName to "BasePart", which can never match.
 	function A.part(o)
 		local set = A.rememberParts and A.set or A.setFast
@@ -796,7 +796,7 @@ do
 	function A.relevant(obj)
 		local h = A.handlers[obj.ClassName]
 		if h then return A.level >= h.min end
-		return A.level >= 2 and obj ~= Terrain and obj:IsA("BasePart")
+		return A.level >= 3 and obj ~= Terrain and obj:IsA("BasePart")
 	end
 
 	function A.apply(obj)
@@ -804,7 +804,7 @@ do
 		local h = A.handlers[obj.ClassName]
 		if h then
 			if A.level >= h.min then h.fn(obj) end
-		elseif A.level >= 2 and obj ~= Terrain and obj:IsA("BasePart") then
+		elseif A.level >= 3 and obj ~= Terrain and obj:IsA("BasePart") then
 			A.part(obj)
 		end
 	end
@@ -848,14 +848,16 @@ do
 	end
 
 	A.status = {
-		"Anti-Lag: reducing visual effects",
-		"EXTREME: stripping effects, textures and shadows",
-		"BLACKOUT: 3D rendering off (press the switch to restore)",
+		"BELOW LOW: basic visual reduction",
+		"LOW: reducing sky and environmental effects",
+		"MEDIUM: reducing world shadows and lighting",
+		"EXTREME: reducing textures, meshes and player visuals",
+		"X-TREME: 3D rendering disabled (hub UI remains)",
 	}
 	A.done = {
-		"Anti-Lag: active",
-		"EXTREME: cleanup finished",
-		"BLACKOUT: 3D off, cleanup finished",
+		"BELOW LOW: cleanup finished", "LOW: cleanup finished",
+		"MEDIUM: cleanup finished", "EXTREME: cleanup finished",
+		"X-TREME: cleanup finished",
 	}
 
 	-- One Heartbeat connection with a hard per-frame time budget.
@@ -893,11 +895,11 @@ do
 		pcall(function()
 			local r = settings().Rendering
 			if A.renderOrig.QualityLevel == nil then A.renderOrig.QualityLevel = r.QualityLevel end
-			local target = level >= 2 and Enum.QualityLevel.Level01 or Enum.QualityLevel.Level05
+			local target = level >= 3 and Enum.QualityLevel.Level01 or Enum.QualityLevel.Level05
 			local cur = r.QualityLevel.Value
 			if cur == 0 or cur > target.Value then r.QualityLevel = target end -- 0 = Automatic; never raise quality
 		end)
-		if level >= 2 and A.lowerMeshDetail then
+		if level >= 4 and A.lowerMeshDetail then
 			pcall(function()
 				local r = settings().Rendering
 				if A.renderOrig.MeshPartDetailLevel == nil then
@@ -917,12 +919,12 @@ do
 			A.set(Terrain, "Decoration", false)
 		end
 		A.setQuality(level)
-		if level >= 2 then
+		if level >= 3 then
 			A.set(Lighting, "ShadowSoftness", 0)
 			A.set(Lighting, "EnvironmentDiffuseScale", 0)
 			A.set(Lighting, "EnvironmentSpecularScale", 0)
 		end
-		if level >= 3 and not A.blackoutOn then
+		if level >= 5 and not A.blackoutOn then
 			A.blackoutOn = true
 			pcall(function() RunService:Set3dRenderingEnabled(false) end)
 			if A.blackoutFpsCap and setfpscap then pcall(setfpscap, A.blackoutFpsCap) end
@@ -933,9 +935,13 @@ do
 	A.labelObj = antiLagRow:FindFirstChildOfClass("TextLabel")
 	A.labels = {
 		[0] = A.labelObj and A.labelObj.Text or "Anti-Lag (reduce visuals)",
-		"Anti-Lag: ON", "Anti-Lag: EXTREME", "Anti-Lag: BLACKOUT",
+		"Anti-Lag: BELOW LOW", "Anti-Lag: LOW", "Anti-Lag: MEDIUM",
+		"Anti-Lag: EXTREME", "Anti-Lag: X-TREME",
 	}
-	A.colors = {[2] = Color3.fromRGB(235, 170, 80), [3] = Color3.fromRGB(230, 85, 85)}
+	A.colors = {
+		[2] = Color3.fromRGB(110, 170, 210), [3] = Color3.fromRGB(170, 190, 100),
+		[4] = Color3.fromRGB(235, 170, 80), [5] = Color3.fromRGB(230, 85, 85),
+	}
 
 	function A.refreshUi()
 		if A.labelObj then A.labelObj.Text = A.labels[A.level] end
@@ -1011,7 +1017,7 @@ do
 		A.gen += 1 -- cancels a restore that may still be running
 		A.level = level
 		st.antiLag = true
-		st.antiLagExtreme = level >= 2
+		st.antiLagExtreme = level >= 4
 		A.refreshUi()
 		setStatus(A.status[level])
 		A.applyGlobals(level)
@@ -1031,16 +1037,16 @@ do
 		end
 		local level = 1
 		if blackout and A.blackout3D then
-			level = 3
-		elseif extreme or blackout then
-			level = 2
+			level = 5
+		elseif extreme then
+			level = 4
 		end
 		A.setLevel(level)
 	end
 
-	-- Click cycles: OFF -> ON -> EXTREME -> BLACKOUT -> OFF
+	-- Click cycles: OFF -> BELOW LOW -> LOW -> MEDIUM -> EXTREME -> X-TREME -> OFF
 	antiLagSwitch.MouseButton1Click:Connect(function()
-		local maxLevel = A.blackout3D and 3 or 2
+		local maxLevel = A.blackout3D and 5 or 4
 		if A.level >= maxLevel then
 			applyAntiLag(false)
 		else
