@@ -40,7 +40,7 @@ end
 
 local cfg = {
     title = "Grey Guy Hub",
-    version = "0.9",
+    version = "1.1",
     astralMap = "bp",
     center = Vector3.new(0, 0, 0),
     radius = 360,
@@ -159,6 +159,10 @@ local st = {
     touchCursor = 1,
     touchProcessAt = 0,
     antiLag = false,
+    antiLagExtreme = false,
+    lagSamples = 0,
+    lastLagSample = 0,
+    lastDitchAt = -100,
     orbs = {},
     orbCount = 0,
     hazards = {},
@@ -655,7 +659,7 @@ local antiLagDestroyClasses = {
     Decal = true, Texture = true, SurfaceAppearance = true,
 }
 
-local function removeVisualObject(obj)
+local function removeVisualObject(obj, extreme)
     if not obj or not obj.Parent then
         return
     end
@@ -676,26 +680,38 @@ local function removeVisualObject(obj)
     elseif obj:IsA("SpecialMesh") then
         pcall(function() obj.TextureId = "" end)
     end
+
+    -- Last Ditch Effort also strips expensive per-part rendering features.
+    if extreme and obj:IsA("BasePart") then
+        pcall(function()
+            obj.CastShadow = false
+            obj.Material = Enum.Material.Plastic
+            obj.Reflectance = 0
+        end)
+    end
 end
 
 restoreAntiLagEffects = function()
-    -- Removed instances and cleared texture IDs cannot be restored by this toggle.
+    -- Removed instances and changed visual properties cannot be restored by this toggle.
     st.antiLag = false
+    st.antiLagExtreme = false
 end
 
-local function applyAntiLag(enabled)
+local function applyAntiLag(enabled, extreme)
     st.antiLag = enabled
+    st.antiLagExtreme = enabled and extreme == true
     if enabled then
         task.spawn(function()
             for _, rootObj in ipairs({Workspace, Lighting}) do
                 local descendants = rootObj:GetDescendants()
-                for i = 1, #descendants, 200 do
+                local batchSize = st.antiLagExtreme and 500 or 200
+                for i = 1, #descendants, batchSize do
                     if not st.antiLag then
                         return
                     end
-                    local last = math.min(i + 199, #descendants)
+                    local last = math.min(i + batchSize - 1, #descendants)
                     for j = i, last do
-                        removeVisualObject(descendants[j])
+                        removeVisualObject(descendants[j], st.antiLagExtreme)
                     end
                     if last < #descendants then
                         task.wait()
@@ -703,7 +719,11 @@ local function applyAntiLag(enabled)
                 end
             end
         end)
-        setStatus("Anti-Lag enabled: removing effects and textures")
+        if st.antiLagExtreme then
+            setStatus("LAST DITCH EFFORT: extreme visual cleanup active")
+        else
+            setStatus("Anti-Lag enabled: removing effects and textures")
+        end
     else
         restoreAntiLagEffects()
         setStatus("Anti-Lag disabled (removed visuals will not return)")
@@ -712,14 +732,14 @@ local function applyAntiLag(enabled)
 end
 
 antiLagSwitch.MouseButton1Click:Connect(function()
-    applyAntiLag(not st.antiLag)
+    applyAntiLag(not st.antiLag, false)
 end)
 
 conns[#conns + 1] = Workspace.DescendantAdded:Connect(function(obj)
     if st.antiLag then
         task.defer(function()
             if st.antiLag and obj.Parent then
-                removeVisualObject(obj)
+                removeVisualObject(obj, st.antiLagExtreme)
             end
         end)
     end
@@ -2428,6 +2448,18 @@ end
 
 conns[#conns + 1] = RunService.Heartbeat:Connect(function(dt)
     local uiNow = os.clock()
+
+    -- Automatic crash protection: sustained severe frame stalls trigger one emergency cleanup.
+    if dt >= 0.25 then
+        st.lagSamples = st.lagSamples + 1
+    else
+        st.lagSamples = math.max(0, st.lagSamples - 1)
+    end
+    if st.lagSamples >= 4 and not st.antiLagExtreme and uiNow - st.lastDitchAt >= 60 then
+        st.lastDitchAt = uiNow
+        st.lagSamples = 0
+        applyAntiLag(true, true)
+    end
     if uiNow - st.borrowedUiAt >= 0.5 then
         st.borrowedUiAt = uiNow
         local elapsed = st.sessionStart > 0 and math.max(0, math.floor(uiNow - st.sessionStart)) or 0
