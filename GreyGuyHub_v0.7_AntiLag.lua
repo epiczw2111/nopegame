@@ -40,7 +40,7 @@ end
 
 local cfg = {
     title = "Grey Guy Hub",
-    version = "0.7",
+    version = "0.8",
     astralMap = "bp",
     center = Vector3.new(0, 0, 0),
     radius = 360,
@@ -204,6 +204,10 @@ local st = {
         escapeFrom = 0,
         tool = nil,
         toolAt = 0,
+        noclipChar = nil,
+        noclipParts = {},
+        movingScanAt = 0,
+        movingThreats = {},
     },
 }
 
@@ -2053,10 +2057,23 @@ local function findToolNamed(name)
     end
 end
 
-local function noclip(char)
-    for _, d in ipairs(char:GetDescendants()) do
-        if d:IsA("BasePart") then
-            d.CanCollide = false
+local function noclip(char, w, now)
+    if w.noclipChar ~= char or now - w.noclipAt >= 1 then
+        w.noclipChar = char
+        w.noclipParts = {}
+        for _, d in ipairs(char:GetDescendants()) do
+            if d:IsA("BasePart") then
+                w.noclipParts[#w.noclipParts + 1] = d
+            end
+        end
+        w.noclipAt = now
+    end
+    for i = #w.noclipParts, 1, -1 do
+        local part = w.noclipParts[i]
+        if part.Parent then
+            part.CanCollide = false
+        else
+            table.remove(w.noclipParts, i)
         end
     end
 end
@@ -2129,12 +2146,11 @@ local function winStep(dt)
     hum.PlatformStand = true
     r.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
     r.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
-    if now - w.noclipAt > 0.3 then
-        w.noclipAt = now
-        local ch = lp.Character
-        if ch then
-            noclip(ch)
-        end
+    local ch = lp.Character
+    if ch and (w.noclipChar ~= ch or now - w.noclipAt >= 1) then
+        noclip(ch, w, now)
+    elseif ch then
+        noclip(ch, w, now)
     end
 
     local pos = r.Position
@@ -2170,13 +2186,22 @@ local function winStep(dt)
     local threats = {}
     collectOrbs(now, pos, threats)
     if w.boss then
-        for _, m in ipairs(movingNear(pos, now, true)) do
-            threats[#threats + 1] = {
-                pos = m.part.Position,
-                radius = math.min(m.part.Size.Magnitude / 2, 40),
-                safe = cfg.dodgeSafe,
-                vel = m.vel,
-            }
+        if now - w.movingScanAt >= 0.12 then
+            w.movingScanAt = now
+            w.movingThreats = movingNear(pos, now, true)
+        end
+        for i = #w.movingThreats, 1, -1 do
+            local m = w.movingThreats[i]
+            if m.part and m.part.Parent then
+                threats[#threats + 1] = {
+                    pos = m.part.Position,
+                    radius = math.min(m.part.Size.Magnitude / 2, 40),
+                    safe = cfg.dodgeSafe,
+                    vel = m.vel,
+                }
+            else
+                table.remove(w.movingThreats, i)
+            end
         end
     end
 
@@ -2377,6 +2402,10 @@ setMode = function(newMode)
     st.off = 0
     st.offSm = 0
     st.hum = nil
+    st.win.noclipChar = nil
+    st.win.noclipParts = {}
+    st.win.movingScanAt = 0
+    st.win.movingThreats = {}
 
     for name, t in pairs(toggles) do
         t.visual(name == newMode)
