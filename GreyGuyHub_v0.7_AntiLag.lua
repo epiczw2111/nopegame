@@ -40,7 +40,7 @@ end
 
 local cfg = {
     title = "Grey Guy Hub",
-    version = "0.8",
+    version = "0.9",
     astralMap = "bp",
     center = Vector3.new(0, 0, 0),
     radius = 360,
@@ -183,6 +183,8 @@ local st = {
     hoverAngle = 0,
     lastSlide = -100,
     deaths = 0,
+    sessionStart = 0,
+    borrowedUiAt = 0,
     recovering = false,
     recoverStart = 0,
     recoverPick = false,
@@ -337,8 +339,8 @@ skin(mini, 8, 45)
 draggable(mini)
 
 local main = make("Frame", {
-    Size = UDim2.new(0, 380, 0, 278),
-    Position = UDim2.new(0.5, -190, 0.5, -139),
+    Size = UDim2.new(0, 380, 0, 390),
+    Position = UDim2.new(0.5, -190, 0.5, -195),
 }, gui)
 skin(main, 10, 35)
 draggable(main)
@@ -508,9 +510,54 @@ local function antiLagVisual(on)
     }):Play()
 end
 
+local borrowedHeader = make("TextLabel", {
+    Size = UDim2.new(1, -16, 0, 20),
+    Position = UDim2.new(0, 8, 0, 144),
+    BackgroundTransparency = 1,
+    Text = "Borrowed",
+    Font = Enum.Font.GothamBlack,
+    TextSize = 13,
+    TextColor3 = Color3.fromRGB(220, 226, 234),
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, content)
+
+local function makeBorrowedStat(labelText, y)
+    local row = make("Frame", {
+        Size = UDim2.new(1, -16, 0, 34),
+        Position = UDim2.new(0, 8, 0, y),
+        BackgroundColor3 = Color3.fromRGB(48, 51, 56),
+    }, content)
+    skin(row, 7)
+    make("TextLabel", {
+        Size = UDim2.new(1, -90, 1, 0),
+        Position = UDim2.new(0, 10, 0, 0),
+        BackgroundTransparency = 1,
+        Text = labelText,
+        Font = Enum.Font.GothamSemibold,
+        TextSize = 12,
+        TextColor3 = Color3.fromRGB(235, 240, 245),
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, row)
+    local value = make("TextLabel", {
+        Size = UDim2.new(0, 76, 1, 0),
+        Position = UDim2.new(1, -84, 0, 0),
+        BackgroundTransparency = 1,
+        Text = "00:00:00",
+        Font = Enum.Font.GothamBold,
+        TextSize = 13,
+        TextColor3 = Color3.fromRGB(245, 248, 252),
+        TextXAlignment = Enum.TextXAlignment.Right,
+    }, row)
+    return value
+end
+
+local borrowedTimeValue = makeBorrowedStat("Time Lapsed", 166)
+local borrowedDeathsValue = makeBorrowedStat("Deaths", 206)
+borrowedDeathsValue.Text = "0"
+
 local dropRow = make("Frame", {
     Size = UDim2.new(1, -16, 0, 34),
-    Position = UDim2.new(0, 8, 0, 144),
+    Position = UDim2.new(0, 8, 0, 246),
     BackgroundColor3 = Color3.fromRGB(48, 51, 56),
     ZIndex = 5,
 }, content)
@@ -576,7 +623,7 @@ end)
 
 local statusLabel = make("TextLabel", {
     Size = UDim2.new(1, -16, 0, 40),
-    Position = UDim2.new(0, 8, 0, 190),
+    Position = UDim2.new(0, 8, 0, 292),
     BackgroundTransparency = 1,
     Text = "Status: Off",
     Font = Enum.Font.Gotham,
@@ -638,11 +685,24 @@ end
 local function applyAntiLag(enabled)
     st.antiLag = enabled
     if enabled then
-        for _, rootObj in ipairs({Workspace, Lighting}) do
-            for _, obj in ipairs(rootObj:GetDescendants()) do
-                setEffectDisabled(obj, true)
+        task.spawn(function()
+            local roots = {Workspace, Lighting}
+            for _, rootObj in ipairs(roots) do
+                local descendants = rootObj:GetDescendants()
+                for i = 1, #descendants, 200 do
+                    if not st.antiLag then
+                        return
+                    end
+                    local last = math.min(i + 199, #descendants)
+                    for j = i, last do
+                        setEffectDisabled(descendants[j], true)
+                    end
+                    if last < #descendants then
+                        task.wait()
+                    end
+                end
             end
-        end
+        end)
         setStatus("Anti-Lag enabled")
     else
         restoreAntiLagEffects()
@@ -2367,6 +2427,16 @@ local function checkDeath()
 end
 
 conns[#conns + 1] = RunService.Heartbeat:Connect(function(dt)
+    local uiNow = os.clock()
+    if uiNow - st.borrowedUiAt >= 0.5 then
+        st.borrowedUiAt = uiNow
+        local elapsed = st.sessionStart > 0 and math.max(0, math.floor(uiNow - st.sessionStart)) or 0
+        local hours = math.floor(elapsed / 3600)
+        local minutes = math.floor((elapsed % 3600) / 60)
+        local seconds = elapsed % 60
+        borrowedTimeValue.Text = string.format("%02d:%02d:%02d", hours, minutes, seconds)
+        borrowedDeathsValue.Text = tostring(st.deaths)
+    end
     if st.mode and st.orbiting then
         checkDeath()
         if st.orbiting then
@@ -2395,6 +2465,9 @@ setMode = function(newMode)
     st.hazards = {}
     st.hazardCount = 0
     st.deaths = 0
+    st.sessionStart = newMode and os.clock() or 0
+    borrowedDeathsValue.Text = "0"
+    borrowedTimeValue.Text = "00:00:00"
     st.recovering = false
     st.ffReady = false
     st.ffFlag = false
