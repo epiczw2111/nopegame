@@ -484,7 +484,7 @@ make("TextLabel", {
     Size = UDim2.new(1, -70, 1, 0),
     Position = UDim2.new(0, 12, 0, 0),
     BackgroundTransparency = 1,
-    Text = "Anti-Lag (remove effects)",
+    Text = "Anti-Lag (reduce visuals)",
     Font = Enum.Font.GothamSemibold,
     TextSize = 13,
     TextWrapped = true,
@@ -647,112 +647,122 @@ local function setStatus(text)
 end
 
 
--- Visual effects are disabled locally, not deleted, so turning Anti-Lag off restores them.
+-- Stable, reversible local anti-lag. Avoids mass Destroy() calls and unbounded task.defer queues.
 local Lighting = game:GetService("Lighting")
-local antiLagDestroyClasses = {
+local antiLagEnabledClasses = {
     ParticleEmitter = true, Trail = true, Beam = true, Smoke = true,
     Fire = true, Sparkles = true, Highlight = true,
     PointLight = true, SpotLight = true, SurfaceLight = true,
     BloomEffect = true, BlurEffect = true, ColorCorrectionEffect = true,
     DepthOfFieldEffect = true, SunRaysEffect = true,
-    Atmosphere = true, Sky = true, Clouds = true,
-    Decal = true, Texture = true, SurfaceAppearance = true,
 }
 
-local function removeVisualObject(obj, extreme)
-    if not obj or not obj.Parent then
-        return
-    end
-    local shouldDestroy = antiLagDestroyClasses[obj.ClassName]
-    if not shouldDestroy then
-        local ok, isPostEffect = pcall(function() return obj:IsA("PostEffect") end)
-        local okLight, isLight = pcall(function() return obj:IsA("Light") end)
-        shouldDestroy = (ok and isPostEffect) or (okLight and isLight)
-    end
-    if shouldDestroy then
-        pcall(function() obj:Destroy() end)
-        return
-    end
+local antiLagOriginals = setmetatable({}, {__mode = "k"})
+local antiLagQueue, antiLagQueued = {}, setmetatable({}, {__mode = "k"})
+local antiLagWorkerRunning = false
+local antiLagBatchSize = 60
+local antiLagBatchDelay = 0.04
 
-    -- Remove image maps from mesh objects without deleting the geometry.
-    if obj:IsA("MeshPart") then
-        pcall(function() obj.TextureID = "" end)
-    elseif obj:IsA("SpecialMesh") then
-        pcall(function() obj.TextureId = "" end)
+local function rememberProperty(obj, property)
+    local ok, value = pcall(function() return obj[property] end)
+    if not ok then return end
+    local saved = antiLagOriginals[obj]
+    if not saved then
+        saved = {}
+        antiLagOriginals[obj] = saved
     end
+    if saved[property] == nil then saved[property] = value end
+end
 
-    -- Last Ditch Effort also strips expensive per-part rendering features.
-    if extreme and obj:IsA("BasePart") then
-        pcall(function()
-            obj.CastShadow = false
-            obj.Material = Enum.Material.Plastic
-            obj.Reflectance = 0
-        end)
+local function setRemembered(obj, property, value)
+    rememberProperty(obj, property)
+    pcall(function() obj[property] = value end)
+end
+
+local function applyAntiLagObject(obj, extreme)
+    if not obj or not obj.Parent then return end
+    local className = obj.ClassName
+    if antiLagEnabledClasses[className] then
+        setRemembered(obj, "Enabled", false)
+    elseif className == "Decal" or className == "Texture" then
+        setRemembered(obj, "Transparency", 1)
+    elseif className == "MeshPart" and extreme then
+        setRemembered(obj, "CastShadow", false)
+    elseif className == "BasePart" and extreme then
+        setRemembered(obj, "CastShadow", false)
+        setRemembered(obj, "Reflectance", 0)
+        setRemembered(obj, "Material", Enum.Material.Plastic)
     end
 end
 
 restoreAntiLagEffects = function()
-    -- Removed instances and changed visual properties cannot be restored by this toggle.
     st.antiLag = false
     st.antiLagExtreme = false
+    for obj, properties in pairs(antiLagOriginals) do
+        if obj and obj.Parent then
+            for property, value in pairs(properties) do
+                pcall(function() obj[property] = value end)
+            end
+        end
+        antiLagOriginals[obj] = nil
+    end
+    table.clear(antiLagQueue)
+    antiLagQueued = setmetatable({}, {__mode = "k"})
+    antiLagWorkerRunning = false
+end
+
+local function queueAntiLagObject(obj)
+    if not st.antiLag or not obj or antiLagQueued[obj] then return end
+    antiLagQueued[obj] = true
+    antiLagQueue[#antiLagQueue + 1] = obj
+    if antiLagWorkerRunning then return end
+    antiLagWorkerRunning = true
+    task.spawn(function()
+        while st.antiLag and #antiLagQueue > 0 do
+            local processed = 0
+            while processed < antiLagBatchSize and #antiLagQueue > 0 do
+                local item = table.remove(antiLagQueue, 1)
+                if item then
+                    antiLagQueued[item] = nil
+                    applyAntiLagObject(item, st.antiLagExtreme)
+                end
+                processed = processed + 1
+            end
+            if #antiLagQueue > 0 then task.wait(antiLagBatchDelay) end
+        end
+        antiLagWorkerRunning = false
+    end)
 end
 
 local function applyAntiLag(enabled, extreme)
-    st.antiLag = enabled
-    st.antiLagExtreme = enabled and extreme == true
-    if enabled then
-        task.spawn(function()
-            for _, rootObj in ipairs({Workspace, Lighting}) do
-                local descendants = rootObj:GetDescendants()
-                local batchSize = st.antiLagExtreme and 500 or 200
-                for i = 1, #descendants, batchSize do
-                    if not st.antiLag then
-                        return
-                    end
-                    local last = math.min(i + batchSize - 1, #descendants)
-                    for j = i, last do
-                        removeVisualObject(descendants[j], st.antiLagExtreme)
-                    end
-                    if last < #descendants then
-                        task.wait()
-                    end
-                end
-            end
-        end)
-        if st.antiLagExtreme then
-            setStatus("LAST DITCH EFFORT: extreme visual cleanup active")
-        else
-            setStatus("Anti-Lag enabled: removing effects and textures")
-        end
-    else
+    if not enabled then
         restoreAntiLagEffects()
-        setStatus("Anti-Lag disabled (removed visuals will not return)")
+        antiLagVisual(false)
+        setStatus("Anti-Lag off (visual settings restored)")
+        return
     end
-    antiLagVisual(enabled)
+    st.antiLag = true
+    st.antiLagExtreme = extreme == true
+    antiLagVisual(true)
+    setStatus(st.antiLagExtreme and "LAST DITCH: applying safe extreme cleanup" or "Anti-Lag: reducing visual effects")
+    task.spawn(function()
+        for _, rootObj in ipairs({Workspace, Lighting}) do
+            local descendants = rootObj:GetDescendants()
+            for i = 1, #descendants do
+                if not st.antiLag then return end
+                queueAntiLagObject(descendants[i])
+                if i % 150 == 0 then task.wait() end
+            end
+        end
+    end)
 end
 
 antiLagSwitch.MouseButton1Click:Connect(function()
     applyAntiLag(not st.antiLag, false)
 end)
 
-conns[#conns + 1] = Workspace.DescendantAdded:Connect(function(obj)
-    if st.antiLag then
-        task.defer(function()
-            if st.antiLag and obj.Parent then
-                removeVisualObject(obj, st.antiLagExtreme)
-            end
-        end)
-    end
-end)
-conns[#conns + 1] = Lighting.DescendantAdded:Connect(function(obj)
-    if st.antiLag then
-        task.defer(function()
-            if st.antiLag and obj.Parent then
-                removeVisualObject(obj, st.antiLagExtreme)
-            end
-        end)
-    end
-end)
+conns[#conns + 1] = Workspace.DescendantAdded:Connect(queueAntiLagObject)
+conns[#conns + 1] = Lighting.DescendantAdded:Connect(queueAntiLagObject)
 
 env.AstralFarmEnabled = false
 
@@ -2449,13 +2459,13 @@ end
 conns[#conns + 1] = RunService.Heartbeat:Connect(function(dt)
     local uiNow = os.clock()
 
-    -- Automatic crash protection: sustained severe frame stalls trigger one emergency cleanup.
-    if dt >= 0.25 then
+    -- Accumulate severe frame stalls; a few isolated slow frames won't trigger emergency mode.
+    if dt >= 0.22 then
         st.lagSamples = st.lagSamples + 1
     else
-        st.lagSamples = math.max(0, st.lagSamples - 1)
+        st.lagSamples = math.max(0, st.lagSamples - 0.5)
     end
-    if st.lagSamples >= 4 and not st.antiLagExtreme and uiNow - st.lastDitchAt >= 60 then
+    if st.lagSamples >= 2 and not st.antiLagExtreme and uiNow - st.lastDitchAt >= 45 then
         st.lastDitchAt = uiNow
         st.lagSamples = 0
         applyAntiLag(true, true)
