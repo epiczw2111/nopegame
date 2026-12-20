@@ -647,9 +647,15 @@ local function setStatus(text)
 end
 
 
--- Stable, reversible local anti-lag. Avoids mass Destroy() calls and unbounded task.defer queues.
+-- Anti-Lag v2: bounded, time-sliced, reversible visual cleanup.
 local Lighting = game:GetService("Lighting")
-local antiLagEnabledClasses = {
+local Terrain = Workspace:FindFirstChildOfClass("Terrain")
+
+local AL_BUDGET = 0.0015
+local AL_BUDGET_EXTREME = 0.003
+local AL_QUEUE_CAP = 20000
+
+local DISABLE_CLASSES = {
     ParticleEmitter = true, Trail = true, Beam = true, Smoke = true,
     Fire = true, Sparkles = true, Highlight = true,
     PointLight = true, SpotLight = true, SurfaceLight = true,
@@ -657,80 +663,153 @@ local antiLagEnabledClasses = {
     DepthOfFieldEffect = true, SunRaysEffect = true,
 }
 
-local antiLagOriginals = setmetatable({}, {__mode = "k"})
-local antiLagQueue, antiLagQueued = {}, setmetatable({}, {__mode = "k"})
-local antiLagWorkerRunning = false
-local antiLagBatchSize = 60
-local antiLagBatchDelay = 0.04
+local alOriginals = setmetatable({}, {__mode = "k"})
+local alPending, alHead, alTail = {}, 1, 0
+local alScanList, alScanIdx, alScanCount = nil, 1, 0
+local alScanAnnounced = true
+local alStepConn
+local alAddConns = {}
+local alGen = 0
+local alOriginalQuality
 
-local function rememberProperty(obj, property)
-    local ok, value = pcall(function() return obj[property] end)
-    if not ok then return end
-    local saved = antiLagOriginals[obj]
+local function alSet(obj, prop, value)
+    local ok, current = pcall(function() return obj[prop] end)
+    if not ok or current == value then return end
+    local saved = alOriginals[obj]
     if not saved then
         saved = {}
-        antiLagOriginals[obj] = saved
+        alOriginals[obj] = saved
     end
-    if saved[property] == nil then saved[property] = value end
+    if saved[prop] == nil then saved[prop] = current end
+    pcall(function() obj[prop] = value end)
 end
 
-local function setRemembered(obj, property, value)
-    rememberProperty(obj, property)
-    pcall(function() obj[property] = value end)
+local function alRelevant(obj, extreme)
+    if DISABLE_CLASSES[obj.ClassName] then return true end
+    if obj:IsA("Decal") then return true end
+    return extreme and obj:IsA("BasePart") and obj ~= Terrain
 end
 
-local function applyAntiLagObject(obj, extreme)
-    if not obj or not obj.Parent then return end
-    local className = obj.ClassName
-    if antiLagEnabledClasses[className] then
-        setRemembered(obj, "Enabled", false)
-    elseif className == "Decal" or className == "Texture" then
-        setRemembered(obj, "Transparency", 1)
-    elseif className == "MeshPart" and extreme then
-        setRemembered(obj, "CastShadow", false)
-    elseif className == "BasePart" and extreme then
-        setRemembered(obj, "CastShadow", false)
-        setRemembered(obj, "Reflectance", 0)
-        setRemembered(obj, "Material", Enum.Material.Plastic)
+local function alApply(obj, extreme)
+    if not obj.Parent then return end
+    local cls = obj.ClassName
+    if DISABLE_CLASSES[cls] then
+        alSet(obj, "Enabled", false)
+        if cls == "ParticleEmitter" then pcall(obj.Clear, obj) end
+    elseif obj:IsA("Decal") then
+        alSet(obj, "Transparency", 1)
+    elseif extreme and obj:IsA("BasePart") and obj ~= Terrain then
+        alSet(obj, "CastShadow", false)
+        alSet(obj, "Reflectance", 0)
+        alSet(obj, "Material", Enum.Material.Plastic)
+    end
+end
+
+local function alApplyGlobals(extreme)
+    alSet(Lighting, "GlobalShadows", false)
+    if Terrain then
+        alSet(Terrain, "WaterWaveSize", 0)
+        alSet(Terrain, "WaterWaveSpeed", 0)
+        alSet(Terrain, "WaterReflectance", 0)
+        alSet(Terrain, "Decoration", false)
+    end
+    pcall(function()
+        local rendering = settings().Rendering
+        if alOriginalQuality == nil then alOriginalQuality = rendering.QualityLevel end
+        local target = extreme and Enum.QualityLevel.Level01 or Enum.QualityLevel.Level05
+        local cur = rendering.QualityLevel.Value
+        if cur == 0 or cur > target.Value then
+            rendering.QualityLevel = target
+        end
+    end)
+end
+
+local function alEnqueue(obj)
+    if not st.antiLag or alTail - alHead >= AL_QUEUE_CAP then return end
+    if not alRelevant(obj, st.antiLagExtreme) then return end
+    alTail += 1
+    alPending[alTail] = obj
+end
+
+local function alStep()
+    if not st.antiLag then return end
+    local extreme = st.antiLagExtreme
+    local budget = extreme and AL_BUDGET_EXTREME or AL_BUDGET
+    local t0 = os.clock()
+    local n = 0
+    while true do
+        local obj
+        if alHead <= alTail then
+            obj = alPending[alHead]
+            alPending[alHead] = nil
+            alHead += 1
+            if alHead > alTail then alHead, alTail = 1, 0 end
+        elseif alScanList then
+            if alScanIdx > alScanCount then
+                alScanList = nil
+                if not alScanAnnounced then
+                    alScanAnnounced = true
+                    setStatus(extreme and "LAST DITCH: extreme cleanup applied" or "Anti-Lag: active")
+                end
+                break
+            end
+            obj = alScanList[alScanIdx]
+            alScanList[alScanIdx] = false
+            alScanIdx += 1
+        else
+            break
+        end
+        if obj then alApply(obj, extreme) end
+        n += 1
+        if n % 32 == 0 and os.clock() - t0 > budget then break end
     end
 end
 
 restoreAntiLagEffects = function()
+    alGen += 1
+    local gen = alGen
     st.antiLag = false
     st.antiLagExtreme = false
-    for obj, properties in pairs(antiLagOriginals) do
-        if obj and obj.Parent then
-            for property, value in pairs(properties) do
-                pcall(function() obj[property] = value end)
-            end
-        end
-        antiLagOriginals[obj] = nil
-    end
-    table.clear(antiLagQueue)
-    antiLagQueued = setmetatable({}, {__mode = "k"})
-    antiLagWorkerRunning = false
-end
 
-local function queueAntiLagObject(obj)
-    if not st.antiLag or not obj or antiLagQueued[obj] then return end
-    antiLagQueued[obj] = true
-    antiLagQueue[#antiLagQueue + 1] = obj
-    if antiLagWorkerRunning then return end
-    antiLagWorkerRunning = true
-    task.spawn(function()
-        while st.antiLag and #antiLagQueue > 0 do
-            local processed = 0
-            while processed < antiLagBatchSize and #antiLagQueue > 0 do
-                local item = table.remove(antiLagQueue, 1)
-                if item then
-                    antiLagQueued[item] = nil
-                    applyAntiLagObject(item, st.antiLagExtreme)
-                end
-                processed = processed + 1
-            end
-            if #antiLagQueue > 0 then task.wait(antiLagBatchDelay) end
+    if alStepConn then
+        alStepConn:Disconnect()
+        alStepConn = nil
+    end
+    for _, c in ipairs(alAddConns) do pcall(function() c:Disconnect() end) end
+    table.clear(alAddConns)
+
+    table.clear(alPending)
+    alHead, alTail = 1, 0
+    alScanList = nil
+
+    pcall(function()
+        if alOriginalQuality ~= nil then
+            settings().Rendering.QualityLevel = alOriginalQuality
         end
-        antiLagWorkerRunning = false
+    end)
+    alOriginalQuality = nil
+
+    local list = {}
+    for obj in pairs(alOriginals) do list[#list + 1] = obj end
+    task.spawn(function()
+        local t0 = os.clock()
+        for i = 1, #list do
+            if alGen ~= gen then return end
+            local obj = list[i]
+            local props = alOriginals[obj]
+            if props then
+                if obj.Parent then
+                    for prop, value in pairs(props) do
+                        pcall(function() obj[prop] = value end)
+                    end
+                end
+                alOriginals[obj] = nil
+            end
+            if i % 64 == 0 and os.clock() - t0 > 0.003 then
+                task.wait()
+                t0 = os.clock()
+            end
+        end
     end)
 end
 
@@ -741,28 +820,38 @@ local function applyAntiLag(enabled, extreme)
         setStatus("Anti-Lag off (visual settings restored)")
         return
     end
+
+    alGen += 1
     st.antiLag = true
     st.antiLagExtreme = extreme == true
     antiLagVisual(true)
-    setStatus(st.antiLagExtreme and "LAST DITCH: applying safe extreme cleanup" or "Anti-Lag: reducing visual effects")
-    task.spawn(function()
-        for _, rootObj in ipairs({Workspace, Lighting}) do
-            local descendants = rootObj:GetDescendants()
-            for i = 1, #descendants do
-                if not st.antiLag then return end
-                queueAntiLagObject(descendants[i])
-                if i % 150 == 0 then task.wait() end
-            end
+    setStatus(st.antiLagExtreme and "LAST DITCH: applying extreme cleanup" or "Anti-Lag: reducing visual effects")
+
+    alApplyGlobals(st.antiLagExtreme)
+
+    if not alStepConn then
+        alStepConn = RunService.Heartbeat:Connect(alStep)
+        alAddConns[1] = Workspace.DescendantAdded:Connect(alEnqueue)
+        alAddConns[2] = Lighting.DescendantAdded:Connect(alEnqueue)
+    end
+
+    local list, count = {}, 0
+    for _, rootObj in ipairs({Workspace, Lighting}) do
+        for _, d in ipairs(rootObj:GetDescendants()) do
+            count += 1
+            list[count] = d
         end
-    end)
+    end
+    alScanList, alScanIdx, alScanCount = list, 1, count
+    alScanAnnounced = false
 end
 
 antiLagSwitch.MouseButton1Click:Connect(function()
     applyAntiLag(not st.antiLag, false)
 end)
 
-conns[#conns + 1] = Workspace.DescendantAdded:Connect(queueAntiLagObject)
-conns[#conns + 1] = Lighting.DescendantAdded:Connect(queueAntiLagObject)
+conns[#conns + 1] = Workspace.DescendantAdded:Connect(alEnqueue)
+conns[#conns + 1] = Lighting.DescendantAdded:Connect(alEnqueue)
 
 env.AstralFarmEnabled = false
 
