@@ -827,10 +827,8 @@ do
 		if h then
 			if A.level >= h.min then
 				if A.level >= 5 and not obj:IsA("Humanoid") then
-					-- Preserve NPC components so Astral Auto Farm and game AI can still detect/use them.
-					local enemyFolder = Workspace:FindFirstChild("Enemies")
-					local inEnemyFolder = enemyFolder and obj:IsDescendantOf(enemyFolder)
-					-- Never destroy anything belonging to a player character.
+					-- X-TREME removes registered visual/effect instances even inside NPCs.
+					-- Preserve components belonging to player characters.
 					local model = obj:FindFirstAncestorOfClass("Model")
 					local inPlayerCharacter = false
 					while model do
@@ -840,10 +838,10 @@ do
 						end
 						model = model.Parent and model.Parent:FindFirstAncestorOfClass("Model") or nil
 					end
-					if inEnemyFolder or inPlayerCharacter then
+					if inPlayerCharacter then
 						h.fn(obj)
 					else
-						pcall(obj.Destroy, obj) -- remove non-NPC visual/effect instances in X-TREME
+						pcall(obj.Destroy, obj) -- remove lag-causing effects/UI in X-TREME
 					end
 				else
 					h.fn(obj)
