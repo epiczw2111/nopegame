@@ -816,14 +816,30 @@ do
 	function A.relevant(obj)
 		local h = A.handlers[obj.ClassName]
 		if h then return A.level >= h.min end
+		if A.level >= 5 and obj:IsA("Model") then return true end
 		return A.level >= 3 and obj ~= Terrain and obj:IsA("BasePart")
 	end
 
 	function A.apply(obj)
 		if not obj.Parent then return end
+
+		-- X-TREME: locally remove NPC models, never the local or another player's character.
+		if A.level >= 5 and obj:IsA("Model") and obj:FindFirstChildOfClass("Humanoid") then
+			if not Players:GetPlayerFromCharacter(obj) then
+					pcall(obj.Destroy, obj)
+					return
+			end
+		end
+
 		local h = A.handlers[obj.ClassName]
 		if h then
-			if A.level >= h.min then h.fn(obj) end
+			if A.level >= h.min then
+				if A.level >= 5 and not obj:IsA("Humanoid") then
+					pcall(obj.Destroy, obj) -- remove visual/effect instances in X-TREME
+				else
+					h.fn(obj)
+				end
+			end
 		elseif A.level >= 3 and obj ~= Terrain and obj:IsA("BasePart") then
 			A.part(obj)
 		end
@@ -872,7 +888,7 @@ do
 		"LOW: reducing sky and environmental effects",
 		"MEDIUM: reducing world shadows and lighting",
 		"EXTREME: reducing textures, meshes and player visuals",
-		"X-TREME: removing mesh IDs and hiding MeshParts",
+		"X-TREME: removing effects and NPCs",
 	}
 	A.done = {
 		"BELOW LOW: cleanup finished", "LOW: cleanup finished",
