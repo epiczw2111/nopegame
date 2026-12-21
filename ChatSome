@@ -1,9 +1,9 @@
 -- ChatSome
--- GUI version of the original Workspace cleaner.
--- Keeps the original matching rules and 0.01-second scan interval.
+-- GUI cleaner plus an optional NPC front-lock tool.
 
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
 
 local player = Players.LocalPlayer
 if not player then
@@ -30,6 +30,8 @@ local settings = {
 
 local running = true
 local removedCount = 0
+local npcLockEnabled = false
+local npcLockConnection
 
 local playerGui = player:WaitForChild("PlayerGui")
 local oldGui = playerGui:FindFirstChild("ChatSomeGui")
@@ -45,8 +47,8 @@ gui.Parent = playerGui
 
 local panel = Instance.new("Frame")
 panel.Name = "Main"
-panel.Size = UDim2.fromOffset(290, 260)
-panel.Position = UDim2.new(0, 20, 0.35, 0)
+panel.Size = UDim2.fromOffset(290, 326)
+panel.Position = UDim2.new(0, 20, 0.30, 0)
 panel.BackgroundColor3 = Color3.fromRGB(20, 22, 29)
 panel.BorderSizePixel = 0
 panel.Active = true
@@ -86,7 +88,7 @@ subtitle.Size = UDim2.new(1, -58, 0, 17)
 subtitle.Position = UDim2.fromOffset(16, 31)
 subtitle.BackgroundTransparency = 1
 subtitle.Font = Enum.Font.Gotham
-subtitle.Text = "Workspace cleaner"
+subtitle.Text = "Workspace cleaner + NPC tools"
 subtitle.TextSize = 11
 subtitle.TextColor3 = Color3.fromRGB(157, 164, 183)
 subtitle.TextXAlignment = Enum.TextXAlignment.Left
@@ -171,6 +173,36 @@ runButton.TextColor3 = Color3.new(1, 1, 1)
 runButton.Parent = body
 Instance.new("UICorner", runButton).CornerRadius = UDim.new(0, 7)
 
+local sectionDivider = Instance.new("Frame")
+sectionDivider.Size = UDim2.new(1, 0, 0, 1)
+sectionDivider.Position = UDim2.fromOffset(0, 207)
+sectionDivider.BackgroundColor3 = Color3.fromRGB(66, 71, 88)
+sectionDivider.BorderSizePixel = 0
+sectionDivider.Parent = body
+
+local npcSectionTitle = Instance.new("TextLabel")
+npcSectionTitle.Size = UDim2.new(1, 0, 0, 20)
+npcSectionTitle.Position = UDim2.fromOffset(0, 214)
+npcSectionTitle.BackgroundTransparency = 1
+npcSectionTitle.Font = Enum.Font.GothamBold
+npcSectionTitle.Text = "NPC FRONT LOCK"
+npcSectionTitle.TextSize = 12
+npcSectionTitle.TextColor3 = Color3.fromRGB(235, 238, 248)
+npcSectionTitle.TextXAlignment = Enum.TextXAlignment.Left
+npcSectionTitle.Parent = body
+
+local npcLockButton = Instance.new("TextButton")
+npcLockButton.Size = UDim2.new(1, 0, 0, 34)
+npcLockButton.Position = UDim2.fromOffset(0, 239)
+npcLockButton.BackgroundColor3 = Color3.fromRGB(43, 66, 105)
+npcLockButton.BorderSizePixel = 0
+npcLockButton.Font = Enum.Font.GothamBold
+npcLockButton.TextSize = 12
+npcLockButton.TextColor3 = Color3.new(1, 1, 1)
+npcLockButton.Text = "ENABLE NPC FRONT LOCK"
+npcLockButton.Parent = body
+Instance.new("UICorner", npcLockButton).CornerRadius = UDim.new(0, 7)
+
 local function refreshStatus()
     status.Text = running and "● CLEANER ACTIVE" or "● CLEANER PAUSED"
     status.TextColor3 = running
@@ -183,16 +215,84 @@ local function refreshStatus()
     counter.Text = "Removed: " .. removedCount
 end
 
+local function refreshNpcLockButton()
+    npcLockButton.Text = npcLockEnabled and "DISABLE NPC FRONT LOCK" or "ENABLE NPC FRONT LOCK"
+    npcLockButton.BackgroundColor3 = npcLockEnabled
+        and Color3.fromRGB(145, 78, 52)
+        or Color3.fromRGB(43, 66, 105)
+end
+
 runButton.Activated:Connect(function()
     running = not running
     refreshStatus()
+end)
+
+local function isPlayerCharacter(model)
+    return Players:GetPlayerFromCharacter(model) ~= nil
+end
+
+local function startNpcFrontLock()
+    if npcLockConnection then
+        npcLockConnection:Disconnect()
+        npcLockConnection = nil
+    end
+
+    npcLockConnection = RunService.Heartbeat:Connect(function()
+        local character = player.Character
+        local rootPart = character and character:FindFirstChild("HumanoidRootPart")
+        if not rootPart then
+            return
+        end
+
+        local targetCFrame = rootPart.CFrame * CFrame.new(0, 0, -1)
+
+        for _, object in ipairs(Workspace:GetDescendants()) do
+            if object:IsA("Model") and object ~= character and not isPlayerCharacter(object) then
+                local humanoid = object:FindFirstChildOfClass("Humanoid")
+
+                if humanoid and humanoid.Health > 0 then
+                    local targetRoot = object:FindFirstChild("HumanoidRootPart")
+                        or object:FindFirstChild("Torso")
+                        or object:FindFirstChild("UpperTorso")
+
+                    if targetRoot and targetRoot:IsA("BasePart") then
+                        targetRoot.CFrame = targetCFrame
+
+                        pcall(function()
+                            targetRoot.AssemblyLinearVelocity = Vector3.zero
+                            targetRoot.AssemblyAngularVelocity = Vector3.zero
+                        end)
+
+                        for _, part in ipairs(object:GetDescendants()) do
+                            if part:IsA("BasePart") then
+                                part.CanCollide = false
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end)
+end
+
+npcLockButton.Activated:Connect(function()
+    npcLockEnabled = not npcLockEnabled
+
+    if npcLockEnabled then
+        startNpcFrontLock()
+    elseif npcLockConnection then
+        npcLockConnection:Disconnect()
+        npcLockConnection = nil
+    end
+
+    refreshNpcLockButton()
 end)
 
 local minimized = false
 minimize.Activated:Connect(function()
     minimized = not minimized
     body.Visible = not minimized
-    panel.Size = minimized and UDim2.fromOffset(290, 54) or UDim2.fromOffset(290, 260)
+    panel.Size = minimized and UDim2.fromOffset(290, 54) or UDim2.fromOffset(290, 326)
     minimize.Text = minimized and "+" or "—"
 end)
 
@@ -218,8 +318,9 @@ local function shouldDelete(obj)
 end
 
 refreshStatus()
+refreshNpcLockButton()
 
--- Same behavior as the supplied original: repeatedly scan all descendants.
+-- Original cleaner behavior: scan all Workspace descendants every 0.01 seconds.
 while gui.Parent do
     if running then
         for _, obj in ipairs(Workspace:GetDescendants()) do
@@ -236,4 +337,9 @@ while gui.Parent do
     end
 
     task.wait(0.01)
+end
+
+if npcLockConnection then
+    npcLockConnection:Disconnect()
+    npcLockConnection = nil
 end
