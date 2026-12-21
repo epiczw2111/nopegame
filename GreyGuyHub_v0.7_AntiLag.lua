@@ -1043,7 +1043,7 @@ do
 
 	-- Click cycles: OFF -> BELOW LOW -> LOW -> MEDIUM -> EXTREME -> X-TREME -> OFF
 	antiLagSwitch.MouseButton1Click:Connect(function()
-		local maxLevel = A.blackout3D and 5 or 4
+		local maxLevel = 5
 		if A.level >= maxLevel then
 			applyAntiLag(false)
 		else
