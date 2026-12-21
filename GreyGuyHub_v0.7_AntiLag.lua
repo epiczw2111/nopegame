@@ -663,7 +663,7 @@ end
 --   2  LOW        + sky, atmosphere, clouds and nametag reduction
 --   3  MEDIUM     + world-part shadows and lighting quality reduction
 --   4  EXTREME    + textures, mesh detail and other-player visibility reduction
---   5  X-TREME    + 3D rendering disabled (hub UI remains visible)
+--   5  X-TREME    + remove SpecialMesh IDs and hide MeshPart geometry
 --
 -- Interface kept for the rest of the script:
 --   restoreAntiLagEffects, applyAntiLag(enabled, extreme[, blackout]),
@@ -690,9 +690,7 @@ do
 		stripTextures = true,            -- MeshPart.TextureID / SpecialMesh.TextureId (level 4+)
 		muteSounds = false,              -- Sound.Volume = 0 (level 4+)
 		lowerMeshDetail = true,          -- lowest mesh LOD (level 4+)
-		blackout3D = true,               -- allow level 5 (3D rendering off)
-		blackoutFpsCap = nil,            -- e.g. 30 to also cap FPS in blackout (needs setfpscap; slows Heartbeat logic)
-		restoreFpsCap = 60,              -- FPS cap restored when blackout ends
+		blackout3D = false,              -- keep 3D rendering enabled in every mode
 
 		-- -------------------------------------------------------------- state
 		level = 0,
@@ -765,7 +763,10 @@ do
 		A.set(o, "HealthDisplayType", Enum.HumanoidHealthDisplayType.AlwaysOff)
 	end, "Humanoid")
 	if A.stripTextures then
-		A.reg(4, function(o) A.set(o, "TextureId", "") end, "SpecialMesh")
+		A.reg(4, function(o)
+			A.set(o, "TextureId", "")
+			if A.level >= 5 then A.set(o, "MeshId", "") end
+		end, "SpecialMesh")
 	end
 	if A.muteSounds then
 		A.reg(4, function(o) A.set(o, "Volume", 0) end, "Sound")
@@ -782,7 +783,8 @@ do
 		end
 		if o:IsA("MeshPart") then
 			set(o, "RenderFidelity", Enum.RenderFidelity.Performance)
-			if A.stripTextures and o:IsA("MeshPart") then set(o, "TextureID", "") end
+			if A.stripTextures then set(o, "TextureID", "") end
+			if A.level >= 5 then set(o, "Transparency", 1) end
 		end
 		if A.hideOtherPlayers then
 			local model = o:FindFirstAncestorOfClass("Model")
@@ -852,7 +854,7 @@ do
 		"LOW: reducing sky and environmental effects",
 		"MEDIUM: reducing world shadows and lighting",
 		"EXTREME: reducing textures, meshes and player visuals",
-		"X-TREME: 3D rendering disabled (hub UI remains)",
+		"X-TREME: removing mesh IDs and hiding MeshParts",
 	}
 	A.done = {
 		"BELOW LOW: cleanup finished", "LOW: cleanup finished",
@@ -923,11 +925,6 @@ do
 			A.set(Lighting, "ShadowSoftness", 0)
 			A.set(Lighting, "EnvironmentDiffuseScale", 0)
 			A.set(Lighting, "EnvironmentSpecularScale", 0)
-		end
-		if level >= 5 and not A.blackoutOn then
-			A.blackoutOn = true
-			pcall(function() RunService:Set3dRenderingEnabled(false) end)
-			if A.blackoutFpsCap and setfpscap then pcall(setfpscap, A.blackoutFpsCap) end
 		end
 	end
 
