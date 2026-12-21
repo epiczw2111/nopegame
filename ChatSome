@@ -244,7 +244,7 @@ local function startNpcFrontLock()
             return
         end
 
-        local targetCFrame = rootPart.CFrame * CFrame.new(0, 0, -5.65)
+        local targetCFrame = rootPart.CFrame * CFrame.new(0, 0, -5)
 
         for _, object in ipairs(Workspace:GetDescendants()) do
             if object:IsA("Model") and object ~= character and not isPlayerCharacter(object) then
