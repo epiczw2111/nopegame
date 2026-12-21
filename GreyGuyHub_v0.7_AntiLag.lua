@@ -791,6 +791,19 @@ do
 			if A.stripTextures then set(o, "TextureID", "") end
 			if A.level >= 5 then set(o, "Transparency", 1) end
 		end
+		-- X-TREME: hide every NPC character, but never hide the local player.
+		if A.level >= 5 then
+			local model = o:FindFirstAncestorOfClass("Model")
+			while model do
+				if model:FindFirstChildOfClass("Humanoid") then
+					if not Players:GetPlayerFromCharacter(model) then
+						set(o, "Transparency", 1)
+					end
+					break
+				end
+				model = model.Parent and model.Parent:FindFirstAncestorOfClass("Model") or nil
+			end
+		end
 		if A.hideOtherPlayers then
 			local model = o:FindFirstAncestorOfClass("Model")
 			if model then
