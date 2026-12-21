@@ -747,7 +747,12 @@ do
 
 	-- level 2: LOW
 	A.reg(2, A.off, "Clouds")
-	if A.hideGuis then A.reg(4, A.off, "BillboardGui", "SurfaceGui") end
+
+	-- level 4: EXTREME hides in-world text and world-space GUI.
+	-- The hub ScreenGui is in PlayerGui, outside this Workspace/Lighting scan.
+	A.reg(4, A.off, "BillboardGui", "SurfaceGui")
+	A.reg(4, function(o) A.set(o, "Visible", false) end,
+		"TextLabel", "TextButton", "TextBox")
 	A.reg(2, function(o) A.set(o, "Visible", false) end, "Explosion")
 	A.reg(2, function(o)
 		A.set(o, "Density", 0)
