@@ -789,7 +789,7 @@ do
 		if o:IsA("MeshPart") then
 			set(o, "RenderFidelity", Enum.RenderFidelity.Performance)
 			if A.stripTextures then set(o, "TextureID", "") end
-			if A.level >= 5 then set(o, "Transparency", 1) end
+			-- NPC visibility is handled below; do not hide every MeshPart (including the local avatar).
 		end
 		-- X-TREME: hide every NPC character, but never hide the local player.
 		if A.level >= 5 then
