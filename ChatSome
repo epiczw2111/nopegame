@@ -1,0 +1,28 @@
+
+local Workspace = game:GetService("Workspace")
+
+local COLORS = {
+    [BrickColor.new("Really red").Number] = true,
+    [BrickColor.new("Medium stone grey").Number] = true,
+    [BrickColor.new("New Yeller").Number] = true
+}
+
+local DELETE_NAMES = {
+    ["sword"] = true,
+    ["tornado"] = true
+}
+
+while task.wait(0.01) do
+    for _, obj in ipairs(Workspace:GetDescendants()) do
+
+        if DELETE_NAMES[obj.Name:lower()] then
+            obj:Destroy()
+
+        elseif obj:IsA("BasePart")
+        and obj.Name:lower() == "part"
+        and COLORS[obj.BrickColor.Number] then
+            obj:Destroy()
+        end
+
+    end
+end
