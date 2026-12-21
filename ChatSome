@@ -1,5 +1,14 @@
+-- ChatSome
+-- Event-driven Workspace cleaner with an in-game control panel.
 
+local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
+
+local player = Players.LocalPlayer
+if not player then
+    warn("ChatSome must run from a LocalScript.")
+    return
+end
 
 local COLORS = {
     [BrickColor.new("Really red").Number] = true,
@@ -7,22 +16,207 @@ local COLORS = {
     [BrickColor.new("New Yeller").Number] = true
 }
 
-local DELETE_NAMES = {
-    ["sword"] = true,
-    ["tornado"] = true
+local settings = {
+    swords = true,
+    tornadoes = true,
+    coloredParts = true
 }
 
-while task.wait(0.01) do
-    for _, obj in ipairs(Workspace:GetDescendants()) do
+local running = true
+local removedCount = 0
+local descendantConnection
 
-        if DELETE_NAMES[obj.Name:lower()] then
-            obj:Destroy()
+-- Remove an older copy of the GUI if the script is executed again.
+local playerGui = player:WaitForChild("PlayerGui")
+local oldGui = playerGui:FindFirstChild("ChatSomeGui")
+if oldGui then
+    oldGui:Destroy()
+end
 
-        elseif obj:IsA("BasePart")
-        and obj.Name:lower() == "part"
+local gui = Instance.new("ScreenGui")
+gui.Name = "ChatSomeGui"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = false
+gui.DisplayOrder = 20
+gui.Parent = playerGui
+
+local panel = Instance.new("Frame")
+panel.Name = "Main"
+panel.Size = UDim2.fromOffset(280, 250)
+panel.Position = UDim2.new(0, 24, 0.35, 0)
+panel.BackgroundColor3 = Color3.fromRGB(22, 24, 31)
+panel.BorderSizePixel = 0
+panel.Active = true
+panel.Draggable = true
+panel.Parent = gui
+
+local panelCorner = Instance.new("UICorner")
+panelCorner.CornerRadius = UDim.new(0, 12)
+panelCorner.Parent = panel
+
+local stroke = Instance.new("UIStroke")
+stroke.Color = Color3.fromRGB(75, 82, 105)
+stroke.Thickness = 1
+stroke.Parent = panel
+
+local function makeLabel(parent, name, text, size, position, textSize, color)
+    local label = Instance.new("TextLabel")
+    label.Name = name
+    label.Size = size
+    label.Position = position
+    label.BackgroundTransparency = 1
+    label.Font = Enum.Font.Gotham
+    label.Text = text
+    label.TextSize = textSize
+    label.TextColor3 = color or Color3.fromRGB(235, 238, 245)
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.Parent = parent
+    return label
+end
+
+makeLabel(panel, "Title", "CHATSOME", UDim2.new(1, -52, 0, 30), UDim2.fromOffset(16, 10), 18, Color3.fromRGB(255, 255, 255)).Font = Enum.Font.GothamBold
+makeLabel(panel, "Subtitle", "Workspace cleaner", UDim2.new(1, -32, 0, 18), UDim2.fromOffset(16, 38), 11, Color3.fromRGB(145, 153, 173))
+
+local minimize = Instance.new("TextButton")
+minimize.Name = "Minimize"
+minimize.Size = UDim2.fromOffset(28, 28)
+minimize.Position = UDim2.new(1, -40, 0, 10)
+minimize.BackgroundColor3 = Color3.fromRGB(48, 52, 66)
+minimize.Text = "—"
+minimize.TextColor3 = Color3.fromRGB(255, 255, 255)
+minimize.TextSize = 16
+minimize.Font = Enum.Font.GothamBold
+minimize.Parent = panel
+Instance.new("UICorner", minimize).CornerRadius = UDim.new(0, 7)
+
+local status = makeLabel(panel, "Status", "● ACTIVE", UDim2.new(1, -32, 0, 22), UDim2.fromOffset(16, 66), 12, Color3.fromRGB(93, 220, 145))
+local counter = makeLabel(panel, "Counter", "Removed: 0", UDim2.new(1, -32, 0, 20), UDim2.fromOffset(16, 89), 11, Color3.fromRGB(170, 178, 195))
+
+local function makeToggle(name, text, y, settingKey)
+    local button = Instance.new("TextButton")
+    button.Name = name
+    button.Size = UDim2.new(1, -32, 0, 30)
+    button.Position = UDim2.fromOffset(16, y)
+    button.BackgroundColor3 = Color3.fromRGB(39, 43, 56)
+    button.BorderSizePixel = 0
+    button.Font = Enum.Font.GothamMedium
+    button.TextSize = 12
+    button.TextXAlignment = Enum.TextXAlignment.Left
+    button.TextColor3 = Color3.fromRGB(235, 238, 245)
+    button.Parent = panel
+    Instance.new("UICorner", button).CornerRadius = UDim.new(0, 7)
+
+    local function refresh()
+        button.Text = "   " .. text .. "     [" .. (settings[settingKey] and "ON" or "OFF") .. "]"
+        button.TextColor3 = settings[settingKey] and Color3.fromRGB(130, 235, 170) or Color3.fromRGB(175, 180, 194)
+    end
+
+    button.Activated:Connect(function()
+        settings[settingKey] = not settings[settingKey]
+        refresh()
+    end)
+    refresh()
+    return button
+end
+
+makeToggle("SwordToggle", "Remove swords", 119, "swords")
+makeToggle("TornadoToggle", "Remove tornadoes", 155, "tornadoes")
+makeToggle("PartToggle", "Remove selected Parts", 191, "coloredParts")
+
+local runButton = Instance.new("TextButton")
+runButton.Name = "RunToggle"
+runButton.Size = UDim2.new(1, -32, 0, 30)
+runButton.Position = UDim2.fromOffset(16, 227)
+runButton.BackgroundColor3 = Color3.fromRGB(38, 115, 79)
+runButton.BorderSizePixel = 0
+runButton.Font = Enum.Font.GothamBold
+runButton.Text = "PAUSE CLEANER"
+runButton.TextSize = 12
+runButton.TextColor3 = Color3.new(1, 1, 1)
+runButton.Parent = panel
+Instance.new("UICorner", runButton).CornerRadius = UDim.new(0, 7)
+
+local function refreshStatus()
+    status.Text = running and "● ACTIVE" or "● PAUSED"
+    status.TextColor3 = running and Color3.fromRGB(93, 220, 145) or Color3.fromRGB(255, 190, 90)
+    runButton.Text = running and "PAUSE CLEANER" or "RESUME CLEANER"
+    runButton.BackgroundColor3 = running and Color3.fromRGB(145, 87, 48) or Color3.fromRGB(38, 115, 79)
+    counter.Text = "Removed: " .. removedCount
+end
+
+local function shouldRemove(obj)
+    local lowerName = obj.Name:lower()
+
+    if settings.swords and lowerName == "sword" then
+        return true
+    end
+
+    if settings.tornadoes and lowerName == "tornado" then
+        return true
+    end
+
+    if settings.coloredParts
+        and obj:IsA("BasePart")
+        and lowerName == "part"
         and COLORS[obj.BrickColor.Number] then
-            obj:Destroy()
-        end
+        return true
+    end
 
+    return false
+end
+
+local function inspect(obj)
+    if not running or not obj or not obj.Parent then
+        return
+    end
+
+    if shouldRemove(obj) then
+        obj:Destroy()
+        removedCount += 1
+        refreshStatus()
     end
 end
+
+local function scanWorkspace()
+    for _, obj in ipairs(Workspace:GetDescendants()) do
+        if not running then
+            break
+        end
+        inspect(obj)
+    end
+end
+
+runButton.Activated:Connect(function()
+    running = not running
+    refreshStatus()
+    if running then
+        scanWorkspace()
+    end
+end)
+
+local minimized = false
+minimize.Activated:Connect(function()
+    minimized = not minimized
+    for _, child in ipairs(panel:GetChildren()) do
+        if child ~= minimize and child ~= panelCorner and child ~= stroke then
+            child.Visible = not minimized
+        end
+    end
+    panel.Size = minimized and UDim2.fromOffset(280, 48) or UDim2.fromOffset(280, 270)
+    minimize.Text = minimized and "+" or "—"
+end)
+
+descendantConnection = Workspace.DescendantAdded:Connect(function(obj)
+    if running then
+        inspect(obj)
+    end
+end)
+
+refreshStatus()
+scanWorkspace()
+
+gui.Destroying:Connect(function()
+    if descendantConnection then
+        descendantConnection:Disconnect()
+    end
+end)
