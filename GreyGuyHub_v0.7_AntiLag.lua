@@ -791,13 +791,22 @@ do
 			if A.stripTextures then set(o, "TextureID", "") end
 			-- NPC visibility is handled below; do not hide every MeshPart (including the local avatar).
 		end
-		-- X-TREME: hide every NPC character, but never hide the local player.
+		-- X-TREME: remove excess NPC body parts, preserving one detection/root part.
 		if A.level >= 5 then
 			local model = o:FindFirstAncestorOfClass("Model")
 			while model do
 				if model:FindFirstChildOfClass("Humanoid") then
 					if not Players:GetPlayerFromCharacter(model) then
-						set(o, "Transparency", 1)
+						local root = model:FindFirstChild("HumanoidRootPart")
+						if not (root and root:IsA("BasePart")) then
+							root = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
+						end
+						if o ~= root then
+							pcall(o.Destroy, o) -- discard NPC geometry that adds rendering/physics cost
+						else
+							set(o, "Transparency", 1) -- keep a hidden part for Astral Auto Farm targeting
+						end
+						return
 					end
 					break
 				end
