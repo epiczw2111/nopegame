@@ -823,19 +823,23 @@ do
 	function A.apply(obj)
 		if not obj.Parent then return end
 
-		-- X-TREME: locally remove NPC models, never the local or another player's character.
-		if A.level >= 5 and obj:IsA("Model") and obj:FindFirstChildOfClass("Humanoid") then
-			if not Players:GetPlayerFromCharacter(obj) then
-					pcall(obj.Destroy, obj)
-					return
-			end
-		end
-
 		local h = A.handlers[obj.ClassName]
 		if h then
 			if A.level >= h.min then
 				if A.level >= 5 and not obj:IsA("Humanoid") then
-					pcall(obj.Destroy, obj) -- remove visual/effect instances in X-TREME
+					-- Never destroy anything belonging to a player character.
+					local model = obj:FindFirstAncestorOfClass("Model")
+					local inPlayerCharacter = false
+					while model do
+						if model:FindFirstChildOfClass("Humanoid") then
+							inPlayerCharacter = Players:GetPlayerFromCharacter(model) ~= nil
+							break
+						end
+						model = model.Parent and model.Parent:FindFirstAncestorOfClass("Model") or nil
+					end
+					if not inPlayerCharacter then
+						pcall(obj.Destroy, obj) -- remove visual/effect instances in X-TREME
+					end
 				else
 					h.fn(obj)
 				end
