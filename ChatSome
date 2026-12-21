@@ -42,7 +42,7 @@ gui.Parent = playerGui
 
 local panel = Instance.new("Frame")
 panel.Name = "Main"
-panel.Size = UDim2.fromOffset(280, 250)
+panel.Size = UDim2.fromOffset(280, 270)
 panel.Position = UDim2.new(0, 24, 0.35, 0)
 panel.BackgroundColor3 = Color3.fromRGB(22, 24, 31)
 panel.BorderSizePixel = 0
@@ -74,8 +74,9 @@ local function makeLabel(parent, name, text, size, position, textSize, color)
     return label
 end
 
-makeLabel(panel, "Title", "CHATSOME", UDim2.new(1, -52, 0, 30), UDim2.fromOffset(16, 10), 18, Color3.fromRGB(255, 255, 255)).Font = Enum.Font.GothamBold
-makeLabel(panel, "Subtitle", "Workspace cleaner", UDim2.new(1, -32, 0, 18), UDim2.fromOffset(16, 38), 11, Color3.fromRGB(145, 153, 173))
+local title = makeLabel(panel, "Title", "CHATSOME", UDim2.new(1, -52, 0, 30), UDim2.fromOffset(16, 10), 18, Color3.fromRGB(255, 255, 255))
+title.Font = Enum.Font.GothamBold
+local subtitle = makeLabel(panel, "Subtitle", "Workspace cleaner", UDim2.new(1, -32, 0, 18), UDim2.fromOffset(16, 38), 11, Color3.fromRGB(145, 153, 173))
 
 local minimize = Instance.new("TextButton")
 minimize.Name = "Minimize"
@@ -198,7 +199,7 @@ local minimized = false
 minimize.Activated:Connect(function()
     minimized = not minimized
     for _, child in ipairs(panel:GetChildren()) do
-        if child ~= minimize and child ~= panelCorner and child ~= stroke then
+        if child ~= minimize and child ~= panelCorner and child ~= stroke and child ~= title then
             child.Visible = not minimized
         end
     end
