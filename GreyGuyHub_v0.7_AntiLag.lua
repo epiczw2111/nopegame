@@ -777,9 +777,22 @@ do
 		A.reg(4, function(o) A.set(o, "Volume", 0) end, "Sound")
 	end
 
+	-- Astral Doombringer is fully exempt from every Anti-Lag modification.
+	function A.isProtectedDoombringer(obj)
+		local current = obj
+		while current do
+			if current:IsA("Model") and current.Name == "Astral Doombringer" then
+				return true
+			end
+			current = current.Parent
+		end
+		return false
+	end
+
 	-- Any BasePart (Part, MeshPart, UnionOperation, ...). Level 3+ only.
 	-- NOTE: the old code compared ClassName to "BasePart", which can never match.
 	function A.part(o)
+		if A.isProtectedDoombringer(o) then return end
 		local set = A.rememberParts and A.set or A.setFast
 		set(o, "CastShadow", false)
 		if A.flattenMaterials then
@@ -830,7 +843,7 @@ do
 	end
 
 	function A.apply(obj)
-		if not obj.Parent then return end
+		if not obj.Parent or A.isProtectedDoombringer(obj) then return end
 
 		local h = A.handlers[obj.ClassName]
 		if h then
